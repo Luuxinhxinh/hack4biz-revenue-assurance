@@ -20,6 +20,12 @@ npm-debug.log*
 *.key
 *.pem
 
+# Runtime Mutable App State (keep source_materials & dataset RO SQLite tracked/separate)
+mvp/backend/storage/
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
 # Temp / OS / IDE
 .DS_Store
 Thumbs.db
