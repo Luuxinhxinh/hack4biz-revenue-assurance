@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+:root {
+  --vp-emerald: #008446;
+  --vp-emerald-dark: #006837;
+  --vp-emerald-soft: #e6f4ec;
+  --vp-slate-bg: #f8fafc;
+  --vp-border: #e2e8f0;
+}
+
+@theme inline {
+  --color-vp-emerald: #008446;
+  --color-vp-emerald-dark: #006837;
+  --color-vp-emerald-soft: #e6f4ec;
+}
+
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background-color: var(--vp-slate-bg);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thanh cuộn tinh gọn (theo chuẩn ui-ux) */
+* {
+  --scrollbar-thumb: rgba(148, 163, 184, 0.45);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.65);
+}

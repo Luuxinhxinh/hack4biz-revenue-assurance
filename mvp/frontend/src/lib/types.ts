@@ -1,0 +1,269 @@
+export interface Merchant {
+  merchant_id: string;
+  business_type: string;
+  size_band: string;
+  [key: string]: unknown;
+}
+
+export interface MerchantListResponse {
+  count: number;
+  merchants: Merchant[];
+}
+
+export interface AgeingBuckets {
+  "0_7d": number;
+  "8_30d": number;
+  over_30d: number;
+}
+
+export interface OverviewSummary {
+  total_orders: number;
+  clean_or_transit_orders: number;
+  exception_orders: number;
+  match_rate_pct: number;
+  total_gmv_vnd: number;
+  total_customer_payable_vnd: number;
+  total_contractual_net_vnd: number;
+  total_settled_vnd: number;
+  total_deductions_vnd: number;
+  effective_fee_pct: number;
+  avg_settlement_speed_bd: number;
+  positive_exposure_at_risk_vnd: number;
+  excess_customer_money_vnd: number;
+  net_open_exposure_vnd: number;
+  ageing_vnd: AgeingBuckets;
+  non_sales_credit_vnd: number;
+  non_sales_bank_fee_vnd: number;
+  period_adjustments_vnd: number;
+}
+
+export interface ChannelBreakdown {
+  channel_code: string;
+  orders: number;
+  clean_orders: number;
+  exceptions: number;
+  gmv_vnd: number;
+  customer_payable_vnd: number;
+  contractual_net_vnd: number;
+  deductions_vnd: number;
+  open_exposure_vnd: number;
+  match_rate_pct: number;
+  effective_fee_pct: number;
+}
+
+export interface MerchantOverview {
+  merchant: Merchant;
+  summary: OverviewSummary;
+  channels: ChannelBreakdown[];
+}
+
+export interface ContractualBreakdown {
+  contract_id?: string | null;
+  rail_code?: string | null;
+  processing_fee_vnd: number;
+  commission_vnd: number;
+  withholding_vnd: number;
+  shipping_merchant_vnd: number;
+  contractual_net_vnd: number;
+  [key: string]: unknown;
+}
+
+export interface SettlementSummary {
+  has_lines: boolean;
+  net_settled_vnd: number;
+  payment_fee_vnd: number;
+  commission_vnd: number;
+  withholding_vnd: number;
+  refund_vnd: number;
+  first_settlement_date: string | null;
+  settlement_ids: string[];
+  statement_line_ids: string[];
+  [key: string]: unknown;
+}
+
+export interface ArSubledger {
+  open_ar_vnd?: number;
+  revenue_511_vnd?: number;
+  cash_booked_vnd?: number;
+  fee_booked_vnd?: number;
+  commission_booked_vnd?: number;
+  withholding_booked_vnd?: number;
+  [key: string]: unknown;
+}
+
+export interface AuditIds {
+  order_id: string;
+  contract_id: string | null;
+  payment_ids: string[];
+  mislinked_payment_ids: string[];
+  shipment_ids: string[];
+  refund_ids: string[];
+  settlement_ids: string[];
+  statement_line_ids: string[];
+  journal_ids: string[];
+  ticket_ids: string[];
+}
+
+export interface SupportTicket {
+  ticket_id: string;
+  [key: string]: unknown;
+}
+
+export type PriorityTier = "P0" | "P1" | "P2" | "P3" | "NONE";
+export type ApprovalTier = "NONE" | "L1_SINGLE" | "L2_MAKER_CHECKER";
+
+export interface OrderFinding {
+  order_id: string;
+  merchant_id: string;
+  channel_code: string;
+  channel_order_ref: string;
+  order_time: string;
+  fulfillment_status: string;
+  provider_code: string | null;
+  method_code: string | null;
+  rail_code: string | null;
+  rail_assumed: boolean;
+  gmv_vnd: number;
+  customer_payable_vnd: number;
+  contractual_net_vnd: number | null;
+  actual_settled_vnd: number;
+  expected_payout_date: string | null;
+  grace_deadline_date: string | null;
+  days_overdue: number;
+  root_cause_code: string;
+  is_exception: boolean;
+  loss_stage: string;
+  priority_tier: PriorityTier;
+  default_owner: string;
+  open_exposure_vnd: number;
+  action_amount_vnd: number;
+  modifies_books: boolean;
+  requires_dual_approval: boolean;
+  approval_tier: ApprovalTier;
+  reason_detail: string;
+  proposed_action: string;
+  breakdown: ContractualBreakdown | null;
+  settlement_summary: SettlementSummary;
+  ar_subledger: ArSubledger;
+  tickets: SupportTicket[];
+  audit_ids: AuditIds;
+}
+
+export interface OrderListResponse {
+  merchant_id: string;
+  count: number;
+  orders: OrderFinding[];
+}
+
+export interface NonSalesBankLine {
+  statement_line_id?: string;
+  amount_vnd: number;
+  description?: string;
+  value_date?: string;
+  [key: string]: unknown;
+}
+
+export interface PeriodAdjustment {
+  amount_vnd: number;
+  description?: string;
+  [key: string]: unknown;
+}
+
+export interface NonSalesResponse {
+  merchant_id: string;
+  non_sales_bank_lines: NonSalesBankLine[];
+  period_adjustments: PeriodAdjustment[];
+}
+
+export interface ApprovalProposal {
+  proposal_id: string;
+  merchant_id: string;
+  order_id: string;
+  root_cause_code: string;
+  action_type: string;
+  action_amount_vnd: number;
+  modifies_books: boolean;
+  requires_dual_approval: boolean;
+  accountable_owner: string;
+  summary: string;
+  evidence_pack: OrderFinding;
+  status: string;
+  maker_name: string | null;
+  maker_note: string | null;
+  maker_at: string | null;
+  checker_name: string | null;
+  checker_note: string | null;
+  checker_at: string | null;
+  created_at: string;
+  execution_mode: "PROPOSAL_ONLY";
+}
+
+export interface ApprovalListResponse {
+  merchant_id: string;
+  count: number;
+  proposals: ApprovalProposal[];
+}
+
+export interface CreateApprovalPayload {
+  order_id: string;
+  requested_by?: string;
+  note?: string;
+}
+
+export interface ApproveProposalPayload {
+  approver_name: string;
+  note?: string;
+}
+
+export interface GrantConsentPayload {
+  scope?: string;
+  purpose?: string;
+  granted_by: string;
+}
+
+export interface ConsentRecord {
+  consent_id: string;
+  merchant_id?: string;
+  scope: string;
+  purpose?: string;
+  granted_by: string;
+  granted_at: string;
+  status: string;
+}
+
+export interface VerifiedRevenueMetrics {
+  total_orders: number;
+  match_rate_pct: number;
+  verified_gmv_vnd: number;
+  verified_contractual_net_vnd: number;
+  verified_settled_vnd: number;
+  effective_fee_pct: number;
+  avg_settlement_speed_bd: number;
+  open_exposure_vnd: number;
+  non_sales_credits_excluded_vnd: number;
+}
+
+export interface FinancingReadinessResponse {
+  merchant_id: string;
+  business_type: string;
+  size_band: string;
+  consent: ConsentRecord;
+  verified_revenue_metrics: VerifiedRevenueMetrics;
+  pii_included: boolean;
+}
+
+export interface AuditLogEntry {
+  audit_id: string;
+  merchant_id: string;
+  order_id: string | null;
+  event_type: string;
+  actor: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AuditListResponse {
+  merchant_id: string;
+  count: number;
+  audit_logs: AuditLogEntry[];
+}
