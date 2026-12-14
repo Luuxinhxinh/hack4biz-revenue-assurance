@@ -188,6 +188,50 @@ Both developers own **core backend logic, strict Red → Green TDD tests, core f
 2. **Frozen Frontend Contract (`mvp/frontend/src/lib/types.ts` & `api.ts`):** Locked at the start of Phase 3 before Lưu (Dev A) and Dương (Dev B) build components in parallel.
 3. **Git Branching Rule:** `feat/luu-*` and `feat/duong-*` merge daily into `main`; `main` requires `python -m pytest mvp/tests` (all suites green) + `npm run build` clean.
 
+### 5.2 Hướng dẫn đầu việc bằng ngôn ngữ đời thường (Đọc là hiểu ngay mình đang làm gì)
+
+> Mục này dịch lại toàn bộ đầu việc kỹ thuật ở trên sang **tiếng Việt bình dân** để cả **Lưu** và **Dương** nhìn vào là biết ngay mỗi ngày mình mở file nào, làm tính năng gì cho người dùng cuối, không bị rối thuật ngữ.
+
+#### A. Phần việc của Lưu (Dev A) — *"Người giữ luật, bảo vệ tiền & luồng bấm duyệt"*
+Nói ngắn gọn: **Lưu làm mọi thứ liên quan tới số liệu tiền nong của quán, khóa an toàn không cho AI tự ý chuyển tiền/sửa sổ, và màn hình bấm duyệt từng đơn.**
+1. **Backend — Lớp khóa an toàn (`governance/` & `api/routes_core.py`):**
+   - `pii_masker.py`: **Che tên, SĐT, địa chỉ của khách mua hàng** trước khi gửi cho AI hoặc in ra log/đơn khiếu nại (đúng Luật Bảo vệ Dữ liệu Cá nhân).
+   - `tenant_guard.py`: **Khóa cửa từng quán** — đang mở quán *Tạp Hóa Cây Xoài* (`MCH-015`) thì tuyệt đối không bao giờ xem nhầm hay lộ được đơn của quán khác (`MCH-018` hay `MCH-011`).
+   - `approval.py`: **Luồng bấm duyệt 1 người hoặc 2 người** — AI chỉ được *đề xuất*, không bao giờ tự hoàn tiền hay sửa sổ. Nếu là đơn `IN_TRANSIT` đang chờ về đúng hạn (`ORD-02186`) thì khóa nút không cho bấm khiếu nại. Nếu khoản tiền `<= 1 triệu` và không sửa sổ (`ORD-00047`) thì cần **1 người duyệt (L1)**. Nếu khoản tiền `> 1 triệu` (`ORD-01801`) **HOẶC có đụng vào sổ sách kế toán** (`ORD-00373`, `ORD-00219`/`00220`) thì bắt buộc **2 người khác tên bấm duyệt (Maker tạo → Checker duyệt)**, cấm 1 người tự duyệt 2 lần.
+   - `consent.py`: **Nút xin phép chủ quán** — chỉ khi chủ quán bấm *"Tôi đồng ý chia sẻ doanh thu đã kiểm chứng"* thì ngân hàng VPBank mới được xem chỉ số để xét vay vốn.
+   - `routes_core.py`: Mở các đường dẫn API trả số liệu tổng quan của quán, danh sách đơn lỗi, chi tiết 1 đơn, các khoản tiền không phải bán hàng (lãi ngân hàng, tiền chủ quán tự nạp vốn), nút duyệt và nhật ký ai đã bấm duyệt lúc mấy giờ.
+2. **Frontend — 5 màn hình chính Lưu dựng (`src/components/`):**
+   - `OverviewDashboard.tsx`: Trang tổng quan của quán (tổng tiền bán được, tiền thực về, phí đã trừ, bao nhiêu tiền đang kẹt, bao nhiêu tiền không phải doanh thu bán hàng).
+   - `TriageQueue.tsx`: Danh sách đơn cần xử lý, luôn đẩy nhóm **đang giữ nhầm tiền của khách (`P0`)** lên trên cùng + **4 nút bấm nhảy nhanh vào 4 ca demo** (`ORD-00047`, `ORD-00373`, `ORD-02186`, `ORD-00219/220`).
+   - `ForensicDrawer.tsx`: Ngăn kéo bên phải khi bấm vào 1 đơn — chỉ rõ đơn này khớp hay lệch ở bước nào, đính kèm mã giao dịch/sao kê làm bằng chứng.
+   - `ApprovalModal.tsx` & `ConsentModal.tsx`: Hai hộp thoại để người dùng điền tên xác nhận duyệt L1/L2 và bấm đồng ý chia sẻ doanh thu cho VPBank.
+3. **Tài liệu Lưu nộp:**
+   - **D6 (`Sequence Diagram`):** Vẽ sơ đồ tuần tự các bước từ lúc người dùng bấm nút trên web → gọi FastAPI → Engine tính → hỏi Gemini → lưu lịch sử duyệt.
+   - **D7 (`API Specification`):** Xuất danh sách các đường dẫn API mà web gọi lên backend (input nhận gì, output trả gì, lỗi báo mã gì) khớp 100% với code của Lưu và Dương.
+   - **D10 (`README.md`):** Viết hướng dẫn cách cài đặt, chạy web + server bằng vài lệnh đơn giản và bảng giải thích kết quả kiểm thử 4 ca demo + 2 quán `MCH-018`, `MCH-011`.
+
+#### B. Phần việc của Dương (Dev B) — *"Người làm bộ não AI tư vấn, so sánh VPBank & khung chat"*
+Nói ngắn gọn: **Dương làm phần phân tích xem quán nên đổi sang kênh thu tiền nào cho đỡ tốn phí (có so sánh trung thực với VPBank), và làm con AI Gemini biết giải thích lỗi + soạn thư khiếu nại + trả lời chat cho chủ quán dễ hiểu.**
+1. **Backend — Tư vấn kênh & Bộ não AI (`engine/channel_advisor.py`, `agent/`, `api/routes_ai.py`):**
+   - `channel_advisor.py`: **Soi từng kênh thu tiền của quán** (COD, thẻ, ví MoMo/ZaloPay, VietQR, Shopee/TikTok…) xem kênh nào phí cao, hay chậm tiền hoặc hay dính lỗi, rồi gợi ý *Giữ / Đổi nhà cung cấp / Thêm / Bớt kênh*. Nếu phương án tốt nhất không phải VPBank thì **phải gợi ý thêm sản phẩm VPBank gần nhất** (`MerchantQR`, `SoftPOS`, `SmartPOS`, `EcomPay`) và nói thật lý do khi nào nên dùng VPBank. **Lưu ý sống còn:** Không bao giờ lấy mức phí giả lập trong dataset gán cho VPBank — phải ghi rõ `[GIẢ ĐỊNH MINH HỌA — KHÔNG PHẢI BIỂU PHÍ VPBANK]`.
+   - `prompts.py`: **Viết các câu lệnh mẫu (System Prompt)** cho Gemini: bắt buộc AI nói tiếng Việt/Anh bình dân cho chủ tiệm tạp hóa hiểu (không dùng thuật ngữ kế toán khó hiểu), không được tự bịa số tiền ngoài bảng tính sẵn, giữ nguyên token đã che tên khách, và từ chối nếu người dùng hỏi sang quán khác hoặc bảo AI tự chuyển tiền.
+   - `llm_service.py`: **Kết nối Gemini API thật (`gemini-2.5-flash`)**, kiểm tra lại xem AI có bịa số hay trích dẫn sai mã đơn không, và làm **chế độ dự phòng tự động (`fallback`)**: lỡ đang thuyết trình mà hết quota hoặc mất mạng thì hệ thống vẫn tự trả lời được bằng mẫu câu có sẵn từ số liệu thật chứ không sập web.
+   - `routes_ai.py`: Mở các đường dẫn API để web lấy bảng tư vấn kênh + VPBank, bấm nút *"AI giải thích đơn này"*, bấm *"AI soạn sẵn thư khiếu nại"*, và gửi câu hỏi vào khung chat.
+2. **Frontend — 5 phần giao diện Dương dựng (`src/components/`):**
+   - `ChannelAdvisorView.tsx` & `VpbankComparisonCard.tsx`: Màn hình so sánh hiệu quả các kênh thu tiền của quán và thẻ so sánh trực quan với giải pháp VPBank (`MerchantQR`, `SoftPOS` dùng ngay trên điện thoại không cần mua máy POS, `SmartPOS`, `EcomPay`).
+   - `AiExplainPanel.tsx`: Khung hiển thị lời giải thích dễ hiểu của AI cho từng đơn (ví dụ: *"Đơn ORD-02186 vẫn đang trong hạn chờ tiền về đến hết 03/12, anh/chị chưa mất tiền, cứ yên tâm chờ, chưa cần đòi"*) kèm nút tạo nháp thư khiếu nại J&T đã che thông tin khách.
+   - `CopilotChat.tsx`: Hộp chat hỏi đáp tự do bên góc màn hình để chủ quán hỏi bất kỳ câu nào về tiền nong của quán mình.
+   - `PrivacyToggleBanner.tsx`: Thanh gạt bật/tắt **Chế độ che thông tin riêng tư** dùng khi quay video demo nộp bài.
+3. **Tài liệu Dương nộp:**
+   - **D8 (`Prompt Engineering Document`):** Chép nguyên văn các prompt từ `prompts.py` ra tài liệu, ghi rõ model, tham số, ví dụ và cách chống AI nói bậy — **bắt buộc khớp 100% từng chữ với code** vì vào vòng Hackathon giám khảo kiểm tra chéo trực tiếp.
+   - **D5 (`Wireframe / UI Mockup`):** Chụp/xuất các màn hình chính của web đã làm kèm chú thích luồng bấm cho ban giám khảo xem nhanh.
+   - **D1 (`Project Overview .pptx <= 10 slides`):** Làm bộ slide tổng quan tối đa 10 trang (Vấn đề hộ kinh doanh → Giải pháp AI → Luồng & Kiến trúc → Giá trị cho VPBank & bảng tính lời/lỗ ROI 3 năm theo tham số Phụ lục B).
+
+#### C. Quy tắc làm việc chung mỗi ngày để không đụng code nhau
+1. Sáng kéo `main` mới nhất về → mỗi người tạo nhánh riêng (`feat/luu-...` hoặc `feat/duong-...`).
+2. Chỉ sửa đúng các file được chia cho mình (không sửa chéo sang file của người kia nếu chưa nhắn nhau trước).
+3. Tối chạy `python -m pytest mvp/tests` (xanh hết) và `npm run build` (không lỗi) rồi mới gộp vào `main`.
+
 ---
 
 ## 6. Accelerated 2-Dev Parallel Schedule (14/12 – 23/12/2026) & Freeze Protocol
