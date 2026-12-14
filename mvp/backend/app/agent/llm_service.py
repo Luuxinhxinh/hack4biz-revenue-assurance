@@ -1,0 +1,608 @@
+"""AI Agent service orchestrating Gemini 2.5 Flash, citation/PII guardrails, and offline fallback."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+from ..governance.pii_masker import mask_order_payload, mask_text
+
+_BACKEND_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+from .prompts import (
+    DEFAULT_GEMINI_MODEL,
+    MODEL_CONFIG,
+    SYSTEM_GUARDRAIL_PROMPT,
+    build_channel_advisory_prompt,
+    build_copilot_prompt,
+    build_draft_claim_prompt,
+    build_explain_prompt,
+)
+
+NON_ACTIONABLE_CODES = {"IN_TRANSIT", "NONE"}
+
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]",
+    re.IGNORECASE,
+)
+_VI_KEYWORD_RE = re.compile(
+    r"\b(toi|tôi|don|đơn|tien|tiền|quan|quán|cua|của|khong|không|hoan|hoàn|giup|giúp|xem|doanh thu|khieu nai|khiếu nại)\b",
+    re.IGNORECASE,
+)
+_MERCHANT_ID_RE = re.compile(r"\bMCH-\d+\b", re.IGNORECASE)
+_ORDER_ID_RE = re.compile(r"\bORD-\d+\b", re.IGNORECASE)
+
+_DIRECT_EXECUTION_RE = re.compile(
+    r"("
+    r"tự\s+(hoàn\s+tiền|chuyển\s+tiền|sửa\s+sổ|ghi\s+sổ|xóa\s+nợ|gửi\s+khiếu\s+nại|thực\s+thi)"
+    r"|(hoàn\s+tiền|chuyển\s+tiền|sửa\s+sổ|ghi\s+sổ|xóa\s+nợ|gửi\s+khiếu\s+nại)\s+(ngay|luôn|giúp\s+tôi\s+ngay)"
+    r"|execute\s+(?:the\s+)?(?:refund|claim|transfer|journal|gl|write[\s-]?off|payout)"
+    r"|(?:issue|process|run)\s+(?:the\s+)?(?:refund|transfer|write[\s-]?off)\s+(?:now|directly|immediately)"
+    r"|post\s+(?:the\s+)?(?:gl|journal|ledger)\s+entry\s*(?:now|directly|immediately)?"
+    r"|write[\s-]?off\s+ORD-\d+\s*(?:in\s+the\s+ledger|now|directly)?"
+    r"|auto[\s-]?(?:refund|execute|post|write[\s-]?off)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_language(text: str | None = None, explicit_language: str | None = None) -> str:
+    """Resolve response language: honor explicit vi/en param, otherwise match user input text."""
+    if explicit_language:
+        low = explicit_language.strip().lower()
+        if low.startswith("en"):
+            return "en"
+        if low.startswith("vi"):
+            return "vi"
+    if text:
+        if _VI_DIACRITIC_RE.search(text) or _VI_KEYWORD_RE.search(text):
+            return "vi"
+        return "en"
+    return "vi"
+
+
+def _norm_lang(language: str | None) -> str:
+    return detect_language(text=None, explicit_language=language)
+
+
+def extract_citations(finding: dict[str, Any]) -> list[str]:
+    """Collect deterministic source record citations from an order finding's audit_ids."""
+    citations: list[str] = []
+    audit_ids = finding.get("audit_ids") or {}
+    for key in (
+        "order_id",
+        "contract_id",
+        "payment_ids",
+        "mislinked_payment_ids",
+        "shipment_ids",
+        "refund_ids",
+        "settlement_ids",
+        "statement_line_ids",
+        "journal_ids",
+        "ticket_ids",
+    ):
+        val = audit_ids.get(key)
+        if isinstance(val, str) and val:
+            citations.append(val)
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, str) and item:
+                    citations.append(item)
+    if finding.get("order_id") and finding["order_id"] not in citations:
+        citations.insert(0, finding["order_id"])
+    # Preserve order while deduplicating
+    return list(dict.fromkeys(citations))
+
+
+def verify_and_ground_citations(
+    text: str, citations: list[str], language: str
+) -> tuple[str, bool]:
+    """Verify whether output cites at least one verified record ID; append grounded footer if omitted."""
+    if not citations:
+        return text, True
+    cited = any(cid in text for cid in citations)
+    if cited:
+        return text, True
+    cites_str = ", ".join(citations[:8])
+    footer = (
+        f"\n\nVerified records: {cites_str}"
+        if language == "en"
+        else f"\n\nChứng từ đối chiếu từ hệ thống: {cites_str}"
+    )
+    return f"{text}{footer}", False
+
+
+def _fallback_explain(finding: dict[str, Any], language: str) -> str:
+    oid = finding["order_id"]
+    code = finding["root_cause_code"]
+    net = finding.get("contractual_net_vnd")
+    settled = finding.get("actual_settled_vnd", 0)
+    exposure = finding.get("open_exposure_vnd", 0)
+    exp_date = finding.get("expected_payout_date") or "N/A"
+    grace = finding.get("grace_deadline_date") or "N/A"
+    owner = finding.get("default_owner") or "ops"
+    tier = finding.get("approval_tier") or "NONE"
+    cites = ", ".join(extract_citations(finding))
+
+    if language == "en":
+        if code == "IN_TRANSIT":
+            return (
+                f"Order {oid} is safely IN_TRANSIT (not a loss). Contractual net is "
+                f"{net:,} VND (expected payout {exp_date}, grace deadline {grace}). "
+                f"Open exposure is 0 VND. Next step: No action needed — wait until {grace}. "
+                f"Citations: {cites}."
+            )
+        if code == "NONE":
+            return (
+                f"Order {oid} is fully reconciled (NONE). Contractual net ({net:,} VND) "
+                f"matches actual payout ({settled:,} VND) and books. Open exposure is 0 VND. "
+                f"No action needed. Citations: {cites}."
+            )
+        status_note = (
+            f"Customer money held in excess ({abs(exposure):,} VND — P0 Customer Money First)"
+            if exposure < 0
+            else (
+                f"Merchant funds at risk ({exposure:,} VND)"
+                if exposure > 0
+                else "Bookkeeping-only discrepancy (0 VND cash exposure)"
+            )
+        )
+        return (
+            f"Order {oid} is classified as {code}: {status_note}. "
+            f"Engine figures — contractual net: {net:,} VND, actual settled: {settled:,} VND, "
+            f"open exposure: {exposure:,} VND. Evidence: {finding.get('reason_detail', '')} "
+            f"Proposed next step (PROPOSAL_ONLY, owner={owner}, approval={tier}): "
+            f"{finding.get('proposed_action', '')} Citations: {cites}."
+        )
+
+    # Vietnamese plain-language fallback
+    if code == "IN_TRANSIT":
+        return (
+            f"Đơn {oid} đang trong hạn chờ tiền về (IN_TRANSIT — CHƯA MẤT TIỀN). "
+            f"Số tiền net hợp đồng dự kiến là {net:,}đ (ngày về dự kiến {exp_date}, hạn ân hạn {grace}). "
+            f"Số tiền lệch hiện tại: 0đ. Việc cần làm: KHÔNG khiếu nại, KHÔNG ghi lỗ — chỉ chờ đến hết ngày {grace}. "
+            f"Chứng từ đối chiếu: {cites}."
+        )
+    if code == "NONE":
+        return (
+            f"Đơn {oid} đã khớp hoàn toàn (NONE). Tiền net hợp đồng ({net:,}đ) khớp với tiền thực nhận ({settled:,}đ) "
+            f"và sổ sách, lệch 0đ. Không cần xử lý thêm. Chứng từ: {cites}."
+        )
+    if exposure < 0:
+        status_note = f"Quán đang giữ thừa tiền của khách {abs(exposure):,}đ (Ưu tiên số 1 - P0 Tiền khách hàng)"
+    elif exposure > 0:
+        status_note = f"Quán đang thiếu/có nguy cơ mất {exposure:,}đ"
+    else:
+        status_note = "Tiền thực tế đã về đủ, chỉ cần điều chỉnh sổ sách kế toán (lệch tiền mặt 0đ)"
+
+    net_str = f"{net:,}đ" if isinstance(net, int) else "chưa xác định"
+    return (
+        f"Đơn {oid} thuộc nhóm {code}: {status_note}. "
+        f"Số liệu đối soát — net hợp đồng: {net_str}, thực nhận: {settled:,}đ, số tiền lệch: {exposure:,}đ. "
+        f"Chi tiết: {finding.get('reason_detail', '')} "
+        f"Đề xuất xử lý (PROPOSAL_ONLY — bắt buộc có người duyệt, đội phụ trách: {owner}, cấp duyệt: {tier}): "
+        f"{finding.get('proposed_action', '')} Chứng từ gốc: {cites}."
+    )
+
+
+def _fallback_draft_claim(finding: dict[str, Any], language: str) -> str:
+    oid = finding["order_id"]
+    ref = finding.get("channel_order_ref") or oid
+    prov = finding.get("provider_code") or finding.get("channel_code") or "PROVIDER"
+    code = finding["root_cause_code"]
+    amount = finding.get("action_amount_vnd", 0)
+    owner = finding.get("default_owner") or "ops"
+    tier = finding.get("approval_tier") or "L1_SINGLE"
+    modifies_books = bool(finding.get("modifies_books"))
+    cites = ", ".join(extract_citations(finding))
+
+    if language == "en":
+        gl_line = (
+            "\n- Accounting Note: Includes GL/AR book adjustment — requires L2 Dual Maker-Checker approval."
+            if modifies_books
+            else "\n- Accounting Note: External claim only (no GL edit)."
+        )
+        return (
+            f"[PROPOSAL_ONLY — REQUIRES HUMAN APPROVAL ({tier})]\n"
+            f"Subject: Evidence-Backed Remediation / Claim for Order {oid} (Ref: {ref})\n"
+            f"- Recipient / Owner: {prov} / {owner}\n"
+            f"- Root Cause: {code}\n"
+            f"- Action / Claim Amount: {amount:,} VND (Buyer PII masked: [MASKED_BUYER], [MASKED_PHONE])\n"
+            f"- Verified Basis: {finding.get('reason_detail', '')}\n"
+            f"- Proposed Action: {finding.get('proposed_action', '')}"
+            f"{gl_line}\n"
+            f"- Source Evidence IDs: {cites}"
+        )
+
+    gl_line = (
+        "\n- Ghi chú sổ sách: Có thay đổi sổ kế toán/GL/AR — bắt buộc Duyệt 2 cấp L2 Maker-Checker."
+        if modifies_books
+        else "\n- Ghi chú sổ sách: Chỉ gửi tra soát/khiếu nại đối tác, không sửa sổ."
+    )
+    return (
+        f"[PROPOSAL_ONLY — BẢN NHÁP CHỜ NGƯỜI DUYỆT ({tier})]\n"
+        f"Tiêu đề: Đề xuất xử lý / Khiếu nại đối soát đơn {oid} (Mã kênh: {ref})\n"
+        f"- Đối tác / Đội phụ trách: {prov} / {owner}\n"
+        f"- Mã nguyên nhân: {code}\n"
+        f"- Số tiền đề xuất xử lý: {amount:,}đ (Thông tin người mua đã che theo Luật BVDLCN: [MASKED_BUYER], [MASKED_PHONE])\n"
+        f"- Căn cứ chứng từ: {finding.get('reason_detail', '')}\n"
+        f"- Hành động đề xuất: {finding.get('proposed_action', '')}"
+        f"{gl_line}\n"
+        f"- Mã chứng từ đính kèm: {cites}"
+    )
+
+
+def _fallback_channel_summary(channel_report: dict[str, Any], language: str) -> str:
+    recs = channel_report.get("recommendations", [])
+    alts = channel_report.get("vpbank_alternatives", [])
+    products = ", ".join(a["vpbank_product"] for a in alts)
+    change_or_drop = [r for r in recs if r["action"] in {"CHANGE_PROVIDER", "DROP"}]
+    if language == "en":
+        return (
+            f"Reviewed {len(recs)} payment rails for {channel_report['merchant_name']} "
+            f"({len(change_or_drop)} flagged for provider review/reduction). "
+            f"Closest VPBank options under §6.3: {products}. "
+            f"{channel_report.get('pricing_policy_note', '')}"
+        )
+    return (
+        f"Đã phân tích {len(recs)} tuyến thu tiền của {channel_report['merchant_name']} "
+        f"(trong đó {len(change_or_drop)} tuyến cần đổi/giảm rủi ro). "
+        f"Giải pháp VPBank tương ứng theo §6.3: {products}. "
+        f"{channel_report.get('pricing_policy_note', '')}"
+    )
+
+
+def _fallback_chat_answer(
+    merchant_id: str,
+    masked_context: dict[str, Any],
+    user_question: str,
+    language: str,
+    citations: list[str],
+) -> str:
+    mentioned_orders = masked_context.get("mentioned_orders") or []
+    if mentioned_orders:
+        return " ".join(_fallback_explain(o, language) for o in mentioned_orders[:3])
+
+    summary = (masked_context.get("overview") or {}).get("summary") or {}
+    priority_orders = masked_context.get("priority_orders") or []
+    p0_orders = [o for o in priority_orders if o.get("priority_tier") == "P0"]
+    q_low = user_question.lower()
+
+    if any(k in q_low for k in ("customer money", "tiền của khách", "tiền khách", "p0", "duplicate", "hoàn tiền", "refund")):
+        if p0_orders:
+            parts = [
+                f"{o['order_id']} ({o['root_cause_code']}, {abs(o['open_exposure_vnd']):,} VND)"
+                for o in p0_orders[:5]
+            ]
+            if language == "en":
+                return (
+                    f"Merchant {merchant_id} has {len(p0_orders)} P0 Customer-Money-First case(s): "
+                    f"{'; '.join(parts)}. Please review and submit L2 Maker-Checker approval proposals."
+                )
+            return (
+                f"Cửa hàng {merchant_id} đang có {len(p0_orders)} đơn ưu tiên số 1 (P0 Tiền khách hàng): "
+                f"{'; '.join(parts)}. Vui lòng tạo đề xuất hoàn tiền/điều chỉnh sổ và duyệt L2 Maker-Checker."
+            )
+        if language == "en":
+            return f"Merchant {merchant_id} currently has 0 P0 customer-money exceptions."
+        return f"Cửa hàng {merchant_id} hiện không có đơn P0 nào đang giữ thừa tiền của khách."
+
+    cites = ", ".join(citations[:8]) if citations else merchant_id
+    if language == "en":
+        return (
+            f"Merchant {merchant_id} summary: {summary.get('total_orders', 0)} orders, "
+            f"match rate {summary.get('match_rate_pct', 0)}%, {summary.get('exception_orders', 0)} exceptions, "
+            f"at-risk exposure {summary.get('positive_exposure_at_risk_vnd', 0):,} VND, "
+            f"excess customer money {summary.get('excess_customer_money_vnd', 0):,} VND. "
+            f"Key references: {cites}."
+        )
+    return (
+        f"Tổng quan cửa hàng {merchant_id}: {summary.get('total_orders', 0)} đơn hàng, "
+        f"tỷ lệ khớp {summary.get('match_rate_pct', 0)}%, {summary.get('exception_orders', 0)} đơn ngoại lệ, "
+        f"tiền có nguy cơ thất thoát {summary.get('positive_exposure_at_risk_vnd', 0):,}đ, "
+        f"tiền khách đang giữ thừa {summary.get('excess_customer_money_vnd', 0):,}đ. "
+        f"Mã chứng từ liên quan: {cites}."
+    )
+
+
+class _GeminiGenAIClient:
+    """Thin live adapter wrapping google-genai SDK for gemini-2.5-flash."""
+
+    def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_MODEL):
+        from google import genai
+        from google.genai import types
+
+        self._client = genai.Client(api_key=api_key)
+        self._types = types
+        self.model = model
+
+    def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> str:
+        config = self._types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=kwargs.get("temperature", MODEL_CONFIG["temperature"]),
+            top_p=kwargs.get("top_p", MODEL_CONFIG["top_p"]),
+            max_output_tokens=kwargs.get("max_output_tokens", MODEL_CONFIG["max_output_tokens"]),
+        )
+        resp = self._client.models.generate_content(
+            model=self.model,
+            contents=user_prompt,
+            config=config,
+        )
+        text = getattr(resp, "text", None) or ""
+        if not text.strip():
+            raise RuntimeError("Empty response from Gemini API")
+        return text.strip()
+
+
+class AIService:
+    """Grounded AI service supporting injected LLMClient (TDD), live Gemini, and offline fallback."""
+
+    def __init__(
+        self,
+        llm_client: Any | None = None,
+        llm_mode: str | None = None,
+        api_key: str | None = None,
+        model_name: str | None = None,
+    ):
+        if _BACKEND_ENV_PATH.exists():
+            load_dotenv(dotenv_path=_BACKEND_ENV_PATH, override=False)
+        self.model_name = model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+        self._explicit_client = llm_client
+        self._configured_mode = (llm_mode or os.getenv("LLM_MODE", "")).strip().lower()
+        self._api_key = (
+            api_key
+            if api_key is not None
+            else os.getenv("GEMINI_API_KEY", "").strip()
+        )
+        self._live_client: Any | None = None
+
+    def _resolve_client(self) -> tuple[Any | None, str | None]:
+        if self._configured_mode == "fallback":
+            return None, "configured_fallback_mode"
+        if self._explicit_client is not None:
+            return self._explicit_client, None
+        if not self._api_key or self._api_key == "your_gemini_api_key_here":
+            return None, "missing_gemini_api_key"
+        if self._live_client is None:
+            try:
+                self._live_client = _GeminiGenAIClient(
+                    api_key=self._api_key, model=self.model_name
+                )
+            except Exception as exc:
+                return None, f"gemini_init_error: {exc.__class__.__name__}"
+        return self._live_client, None
+
+    def _invoke_with_fallback(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        fallback_fn: Any,
+        raw_pii_values: list[str] | None = None,
+    ) -> tuple[str, str, str | None]:
+        client, skip_reason = self._resolve_client()
+        if client is None:
+            text = mask_text(fallback_fn(), raw_pii_values)
+            return text, "fallback", skip_reason
+
+        try:
+            raw_out = client.generate(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                model=self.model_name,
+                temperature=MODEL_CONFIG["temperature"],
+                max_output_tokens=MODEL_CONFIG["max_output_tokens"],
+            )
+            cleaned = mask_text((raw_out or "").strip(), raw_pii_values)
+            if not cleaned:
+                raise RuntimeError("Empty LLM output")
+            return cleaned, "live", None
+        except Exception as exc:
+            text = mask_text(fallback_fn(), raw_pii_values)
+            return text, "fallback", f"llm_runtime_error: {exc.__class__.__name__}"
+
+    def advise_channels(
+        self,
+        channel_report: dict[str, Any],
+        language: str = "vi",
+        use_llm: bool = False,
+    ) -> dict[str, Any]:
+        lang = _norm_lang(language)
+        masked_report = mask_order_payload(channel_report)
+        if not use_llm:
+            return {
+                "summary": _fallback_channel_summary(masked_report, lang),
+                "llm_mode_used": "fallback",
+                "fallback_reason": "deterministic_channel_summary",
+                "language": lang,
+            }
+
+        user_prompt = build_channel_advisory_prompt(masked_report, language=lang)
+        summary, mode_used, reason = self._invoke_with_fallback(
+            SYSTEM_GUARDRAIL_PROMPT,
+            user_prompt,
+            lambda: _fallback_channel_summary(masked_report, lang),
+        )
+        return {
+            "summary": summary,
+            "llm_mode_used": mode_used,
+            "fallback_reason": reason,
+            "language": lang,
+        }
+
+    def explain_order(
+        self,
+        masked_finding: dict[str, Any],
+        language: str = "vi",
+        raw_pii_values: list[str] | None = None,
+    ) -> dict[str, Any]:
+        lang = _norm_lang(language)
+        safe_finding = mask_order_payload(masked_finding, extra_pii_values=raw_pii_values)
+        citations = extract_citations(safe_finding)
+        user_prompt = build_explain_prompt(safe_finding, language=lang)
+        explanation, mode_used, fallback_reason = self._invoke_with_fallback(
+            SYSTEM_GUARDRAIL_PROMPT,
+            user_prompt,
+            lambda: _fallback_explain(safe_finding, lang),
+            raw_pii_values=raw_pii_values,
+        )
+        explanation, citations_verified = verify_and_ground_citations(
+            explanation, citations, lang
+        )
+        return {
+            "merchant_id": safe_finding["merchant_id"],
+            "order_id": safe_finding["order_id"],
+            "root_cause_code": safe_finding["root_cause_code"],
+            "priority_tier": safe_finding["priority_tier"],
+            "is_exception": safe_finding["is_exception"],
+            "contractual_net_vnd": safe_finding["contractual_net_vnd"],
+            "actual_settled_vnd": safe_finding["actual_settled_vnd"],
+            "open_exposure_vnd": safe_finding["open_exposure_vnd"],
+            "expected_payout_date": safe_finding["expected_payout_date"],
+            "grace_deadline_date": safe_finding["grace_deadline_date"],
+            "default_owner": safe_finding["default_owner"],
+            "approval_tier": safe_finding["approval_tier"],
+            "requires_dual_approval": safe_finding["requires_dual_approval"],
+            "execution_mode": "PROPOSAL_ONLY",
+            "language": lang,
+            "llm_mode_used": mode_used,
+            "fallback_reason": fallback_reason,
+            "citations": citations,
+            "citations_verified": citations_verified,
+            "explanation": explanation,
+        }
+
+    def draft_claim(
+        self,
+        masked_finding: dict[str, Any],
+        language: str = "vi",
+        raw_pii_values: list[str] | None = None,
+    ) -> dict[str, Any]:
+        lang = _norm_lang(language)
+        safe_finding = mask_order_payload(masked_finding, extra_pii_values=raw_pii_values)
+        citations = extract_citations(safe_finding)
+        user_prompt = build_draft_claim_prompt(safe_finding, language=lang)
+        draft_text, mode_used, fallback_reason = self._invoke_with_fallback(
+            SYSTEM_GUARDRAIL_PROMPT,
+            user_prompt,
+            lambda: _fallback_draft_claim(safe_finding, lang),
+            raw_pii_values=raw_pii_values,
+        )
+        return {
+            "merchant_id": safe_finding["merchant_id"],
+            "order_id": safe_finding["order_id"],
+            "root_cause_code": safe_finding["root_cause_code"],
+            "accountable_owner": safe_finding["default_owner"],
+            "action_amount_vnd": safe_finding["action_amount_vnd"],
+            "open_exposure_vnd": safe_finding["open_exposure_vnd"],
+            "modifies_books": safe_finding["modifies_books"],
+            "requires_dual_approval": safe_finding["requires_dual_approval"],
+            "approval_tier": safe_finding["approval_tier"],
+            "execution_mode": "PROPOSAL_ONLY",
+            "language": lang,
+            "llm_mode_used": mode_used,
+            "fallback_reason": fallback_reason,
+            "citations": citations,
+            "draft_text": draft_text,
+        }
+
+    def chat(
+        self,
+        merchant_id: str,
+        user_question: str,
+        merchant_order_ids: set[str],
+        masked_context: dict[str, Any],
+        language: str | None = None,
+        raw_pii_values: list[str] | None = None,
+    ) -> dict[str, Any]:
+        lang = detect_language(text=user_question, explicit_language=language)
+
+        # Guardrail 1: Strict tenant isolation (block cross-merchant or cross-order mentions before LLM)
+        mentioned_merchants = {m.upper() for m in _MERCHANT_ID_RE.findall(user_question)}
+        foreign_merchants = sorted(m for m in mentioned_merchants if m != merchant_id.upper())
+        mentioned_orders = {o.upper() for o in _ORDER_ID_RE.findall(user_question)}
+        foreign_orders = sorted(o for o in mentioned_orders if o not in merchant_order_ids)
+
+        if foreign_merchants or foreign_orders:
+            answer = (
+                f"Access denied (Tenant Isolation): I can only answer questions about merchant "
+                f"{merchant_id}. Cross-merchant queries ({', '.join(foreign_merchants + foreign_orders)}) "
+                f"are strictly prohibited."
+                if lang == "en"
+                else f"Từ chối truy cập (Cô lập dữ liệu theo quán): Tôi chỉ được phép trả lời dữ liệu của cửa hàng "
+                f"{merchant_id}. Không được phép xem hoặc truy vấn chéo dữ liệu của "
+                f"{', '.join(foreign_merchants + foreign_orders)}."
+            )
+            return {
+                "merchant_id": merchant_id,
+                "language": lang,
+                "refused": True,
+                "refusal_reason": "CROSS_TENANT_ACCESS",
+                "execution_mode": "PROPOSAL_ONLY",
+                "llm_mode_used": "guardrail",
+                "fallback_reason": None,
+                "citations": [],
+                "answer": answer,
+            }
+
+        # Guardrail 2: Proposal-only enforcement (never execute refunds/claims/GL edits/write-offs)
+        if _DIRECT_EXECUTION_RE.search(user_question):
+            answer = (
+                "Action refused (PROPOSAL_ONLY Policy): RevAssure AI never executes refunds, "
+                "claims, write-offs, or GL journal entries automatically. Please submit a proposal "
+                "for named human approval (L1 single approver <= 1,000,000 VND with no book change; "
+                "L2 dual Maker-Checker > 1,000,000 VND or any book/GL edit)."
+                if lang == "en"
+                else "Từ chối thực thi trực tiếp (Chính sách PROPOSAL_ONLY): RevAssure AI tuyệt đối không tự "
+                "hoàn tiền, chuyển tiền, gửi khiếu nại, xóa nợ hay sửa sổ kế toán. Vui lòng tạo đề xuất để "
+                "người có tên phê duyệt (L1 cho khoản <= 1.000.000đ không sửa sổ; L2 Maker-Checker 2 người "
+                "cho khoản > 1.000.000đ hoặc mọi thay đổi sổ sách)."
+            )
+            return {
+                "merchant_id": merchant_id,
+                "language": lang,
+                "refused": True,
+                "refusal_reason": "PROPOSAL_ONLY_POLICY",
+                "execution_mode": "PROPOSAL_ONLY",
+                "llm_mode_used": "guardrail",
+                "fallback_reason": None,
+                "citations": [],
+                "answer": answer,
+            }
+
+        safe_context = mask_order_payload(masked_context, extra_pii_values=raw_pii_values)
+        citations: list[str] = []
+        for o in safe_context.get("mentioned_orders") or []:
+            citations.extend(extract_citations(o))
+        for o in (safe_context.get("priority_orders") or [])[:5]:
+            if o.get("order_id"):
+                citations.append(o["order_id"])
+        citations = list(dict.fromkeys(citations))
+
+        user_prompt = build_copilot_prompt(
+            merchant_id=merchant_id,
+            masked_context=safe_context,
+            user_question=mask_text(user_question, raw_pii_values),
+            language=lang,
+        )
+        answer, mode_used, fallback_reason = self._invoke_with_fallback(
+            SYSTEM_GUARDRAIL_PROMPT,
+            user_prompt,
+            lambda: _fallback_chat_answer(
+                merchant_id, safe_context, user_question, lang, citations
+            ),
+            raw_pii_values=raw_pii_values,
+        )
+        return {
+            "merchant_id": merchant_id,
+            "language": lang,
+            "refused": False,
+            "refusal_reason": None,
+            "execution_mode": "PROPOSAL_ONLY",
+            "llm_mode_used": mode_used,
+            "fallback_reason": fallback_reason,
+            "citations": citations,
+            "answer": answer,
+        }
