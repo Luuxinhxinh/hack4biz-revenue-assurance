@@ -1,0 +1,63 @@
+flowchart LR
+    %% To-Be AI Merchant Revenue Assurance Flow (RevAssure AI for VPBank & Household Businesses)
+    subgraph S1["1. Multi-Channel Sources & PDPL Masking Firewall"]
+        I1["OMS/POS, Payments, Refunds, COD Waybills,<br/>Settlements, Bank Statement, GL/AR, Cash Drawer"]
+        I2["PII Masking & Tenant Isolation Firewall<br/>(Law 91/2025/QH15)<br/>Mask buyer names, phones, addresses;<br/>strict merchant_id scoping"]
+    end
+
+    subgraph S2["2. Deterministic Rules Engine (Zero Hallucination Math)"]
+        R1["Non-Sales & AML Classifier<br/>Separate Interest, Bank Fees, Period Adjustments,<br/>& Owner Top-Ups (BO SUNG VON)"]
+        R2["Appendix A Forecast Engine<br/>Effective-dated contracts, integer bps rounding,<br/>Card Rail inference, Holiday/Cutoff/SLA + 1-day Grace"]
+        R3["5-Step Evidence Matcher & Taxonomizer<br/>Trust provider_order_ref over OMS order_id;<br/>classify 22 root causes; compute open_exposure_vnd"]
+    end
+
+    subgraph S3["3. AI Agent Layer (Gemini + Guardrails)"]
+        A1["No-Action Gate: IN_TRANSIT / NONE<br/>Within SLA + Grace -> is_exception = 0<br/>Hold & monitor; DO NOT chase or book loss"]
+        A2["Priority Triage & Forensic Explainer<br/>Rank P0 Customer Money First;<br/>fuzzy-match unmatched transfers & ops_tickets;<br/>cite exact records & audit trail"]
+        A3["Draft Remediation & VPBank Advisor<br/>Draft claim/refund/GL proposal (never execute);<br/>compare merchant channels + honest VPBank<br/>MerchantQR / SoftPOS / SmartPOS / EcomPay"]
+    end
+
+    subgraph S4["4. Human Approval & Consent Gates (Responsible AI)"]
+        H1{"Approval Routing<br/>> 1,000,000 VND OR<br/>Book/GL Change?"}
+        H2["L1 Single Named Approver<br/>Merchant Owner / Ops Owner confirms<br/>standard claim or wait action"]
+        H3["L2 Dual Named Approvers (Maker-Checker)<br/>Maker + Independent Checker sign off<br/>refunds, write-offs, & GL/AR adjustments"]
+        H4["Explicit Merchant Consent Gate<br/>Opt-in recorded before verified revenue<br/>feeds VPBank financing / credit scoring"]
+    end
+
+    subgraph S5["5. Execution Recipients & Immutable Audit Trail"]
+        E1["External Recipients & Books<br/>Masked evidence pack to Carrier/Provider/Acquirer;<br/>approved GL/AR posting; VPBank NEOBiz view"]
+        E2["Immutable Audit Log<br/>Links finding -> source IDs -> AI rationale -> approvers"]
+    end
+
+    I1 --> I2
+    I2 --> R1
+    R1 --> R2
+    R2 --> R3
+    R3 -->|Within SLA+Grace / Matched| A1
+    R3 -->|Exception Detected| A2
+    A2 --> A3
+    A3 --> H1
+    H1 -->|No: <=1M & No Book Edit| H2
+    H1 -->|Yes: >1M or Book Edit| H3
+    H2 --> E1
+    H3 --> E1
+    E1 --> E2
+    A3 --> H4
+    H4 -->|Consented| E1
+    H2 --> E2
+    H3 --> E2
+    A1 --> E2
+
+    style I2 fill:#FEF2F2,stroke:#DC2626,color:#7F1D1D
+    style R1 fill:#EFF6FF,stroke:#0284C7,color:#0C4A6E
+    style R2 fill:#EFF6FF,stroke:#0284C7,color:#0C4A6E
+    style R3 fill:#EFF6FF,stroke:#0284C7,color:#0C4A6E
+    style A1 fill:#F1F5F9,stroke:#64748B,color:#334155
+    style A2 fill:#FFFBEB,stroke:#D97706,color:#78350F
+    style A3 fill:#FFFBEB,stroke:#D97706,color:#78350F
+    style H1 fill:#ECFDF5,stroke:#008446,color:#064E3B
+    style H2 fill:#ECFDF5,stroke:#008446,color:#064E3B
+    style H3 fill:#FEF2F2,stroke:#DC2626,color:#7F1D1D
+    style H4 fill:#ECFDF5,stroke:#008446,color:#064E3B
+    style E1 fill:#ECFDF5,stroke:#008446,color:#064E3B
+    style E2 fill:#F8FAFC,stroke:#1E293B,color:#0F172A
