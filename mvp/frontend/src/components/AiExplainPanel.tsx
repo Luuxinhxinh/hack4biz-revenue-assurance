@@ -143,16 +143,9 @@ export default function AiExplainPanel({
         </select>
       </div>
 
-      {privacyMode && (
-        <p className="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900">
-          PII đã được che ([MASKED_BUYER]) trước khi gửi Gemini.
-        </p>
-      )}
-
       {isNonActionable && activeOrder && (
         <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700">
-          <strong>No Action, Wait:</strong> {activeOrder.order_id} (
-          {activeOrder.root_cause_code}) — khóa soạn khiếu nại để tránh đòi nhầm.
+          <strong>No Action, Wait:</strong> {activeOrder.order_id} đang chờ thanh toán — chưa cần tạo khiếu nại.
         </div>
       )}
 
@@ -183,8 +176,8 @@ export default function AiExplainPanel({
               ? "Drafting..."
               : "Đang soạn nháp..."
             : language === "en"
-              ? "Draft Masked Claim / Proposal"
-              : "Soạn nháp khiếu nại (PROPOSAL_ONLY)"}
+              ? "Draft Claim"
+              : "Soạn nháp khiếu nại"}
         </button>
       </div>
 
@@ -203,14 +196,9 @@ export default function AiExplainPanel({
             <span className="font-mono font-bold text-slate-900">
               {explainRes.order_id} · {explainRes.root_cause_code}
             </span>
-            <div className="flex flex-wrap gap-1">
-              <span className="rounded bg-[#e6f4ec] px-1.5 py-0.5 text-[10px] font-semibold text-[#006837]">
-                {explainRes.execution_mode}
-              </span>
-              <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
-                {explainRes.llm_mode_used}
-              </span>
-            </div>
+            <span className="rounded bg-[#e6f4ec] px-1.5 py-0.5 text-[10px] font-semibold text-[#006837]">
+              {explainRes.execution_mode}
+            </span>
           </div>
 
           <p className="whitespace-pre-line leading-relaxed text-slate-800">

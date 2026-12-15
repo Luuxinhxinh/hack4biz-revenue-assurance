@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { getMerchantChannels } from "@/lib/api";
 import type {
   AiLanguage,
   ChannelAction,
+  ChannelRecommendation,
   MerchantChannelsResponse,
 } from "@/lib/types";
 import VpbankComparisonCard from "./VpbankComparisonCard";
@@ -22,19 +23,61 @@ const ACTION_BADGE_MAP: Record<ChannelAction, string> = {
   ADD: "bg-sky-50 text-sky-700 border-sky-200",
 };
 
+function actionLabel(action: ChannelAction, language: AiLanguage): string {
+  if (language === "en") {
+    switch (action) {
+      case "KEEP":
+        return "Keep";
+      case "CHANGE_PROVIDER":
+        return "Switch";
+      case "DROP":
+        return "Drop";
+      case "ADD":
+        return "Add";
+    }
+  }
+  switch (action) {
+    case "KEEP":
+      return "Giữ kênh";
+    case "CHANGE_PROVIDER":
+      return "Đổi đối tác";
+    case "DROP":
+      return "Ngừng kênh";
+    case "ADD":
+      return "Bổ sung";
+  }
+}
+
+function cleanAiSummary(raw: string): string {
+  return raw
+    .replace(/\[ILLUSTRATIVE ASSUMPTION[\s\S]*$/i, "")
+    .replace(/\[GIẢ ĐỊNH MINH HỌA[\s\S]*$/i, "")
+    .trim();
+}
+
 export interface ChannelAdvisorViewProps {
   merchantId: string;
   language: AiLanguage;
+  compact?: boolean;
 }
 
 export default function ChannelAdvisorView({
   merchantId,
   language,
+  compact = false,
 }: ChannelAdvisorViewProps) {
   const [report, setReport] = useState<MerchantChannelsResponse | null>(null);
-  const [useAiSummary, setUseAiSummary] = useState<boolean>(false);
+  const [showAiBox, setShowAiBox] = useState<boolean>(false);
+  const [showAllRows, setShowAllRows] = useState<boolean>(!compact);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setShowAllRows(!compact);
+    setShowAiBox(false);
+    setSelectedKey(null);
+  }, [compact, merchantId]);
 
   const loadChannels = useCallback(
     async (mid: string, lang: AiLanguage, withAi: boolean) => {
@@ -58,19 +101,25 @@ export default function ChannelAdvisorView({
   );
 
   useEffect(() => {
-    void loadChannels(merchantId, language, useAiSummary);
-  }, [merchantId, language, useAiSummary, loadChannels]);
+    void loadChannels(merchantId, language, false);
+  }, [merchantId, language, loadChannels]);
 
-  if (!merchantId) {
-    return null;
-  }
+  const recByKey = useMemo(() => {
+    const map = new Map<string, ChannelRecommendation>();
+    for (const r of report?.recommendations ?? []) {
+      map.set(`${r.channel_code}|${r.provider_code}|${r.method_code}`, r);
+    }
+    return map;
+  }, [report]);
+
+  if (!merchantId) return null;
 
   if (loading && !report) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
         {language === "en"
-          ? "Analyzing channel KPIs and VPBank alternatives..."
-          : "Đang phân tích hiệu quả từng kênh và đối chiếu giải pháp VPBank..."}
+          ? "Loading channel performance..."
+          : "Đang tải hiệu quả kênh thu..."}
       </div>
     );
   }
@@ -88,171 +137,204 @@ export default function ChannelAdvisorView({
 
   if (!report) return null;
 
+  const visibleMetrics = showAllRows
+    ? report.channel_metrics
+    : report.channel_metrics.slice(0, 5);
+  const activeRec = selectedKey ? recByKey.get(selectedKey) : null;
+
   return (
-    <div className="space-y-6">
-      {/* Header + AI Summary Card */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="space-y-5">
+      {/* Unified Channel Table + Action Badges */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               {language === "en"
-                ? `Channel Performance & Optimization — ${report.merchant_name}`
-                : `Phân tích hiệu quả & Khuyến nghị kênh — ${report.merchant_name}`}
+                ? `Payment Channels — ${report.merchant_name}`
+                : `Hiệu quả kênh thu tiền — ${report.merchant_name}`}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              {report.merchant_id} ·{" "}
-              {report.business_type === "household"
-                ? "Hộ kinh doanh"
-                : "Doanh nghiệp"}{" "}
-              · Ngân hàng hiện tại: {report.current_bank || "—"}
+              {language === "en" ? "Current bank" : "Ngân hàng hiện tại"}:{" "}
+              <span className="font-medium text-slate-700">
+                {report.current_bank || "—"}
+              </span>
             </p>
           </div>
+
           <div className="flex items-center gap-2">
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                report.llm_mode_used === "live"
-                  ? "bg-[#e6f4ec] text-[#006837]"
-                  : "bg-slate-100 text-slate-700"
-              }`}
-            >
-              Mode: {report.llm_mode_used}
-            </span>
             <button
               type="button"
               disabled={loading}
-              onClick={() => setUseAiSummary(true)}
-              className="rounded-lg bg-[#008446] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#006837] disabled:opacity-60"
+              onClick={() => {
+                if (!showAiBox) {
+                  setShowAiBox(true);
+                  void loadChannels(merchantId, language, true);
+                } else {
+                  setShowAiBox(false);
+                }
+              }}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
             >
-              {loading
+              {showAiBox
                 ? language === "en"
-                  ? "Generating..."
-                  : "Đang tóm tắt..."
+                  ? "Hide AI summary"
+                  : "Ẩn tóm tắt AI"
                 : language === "en"
-                  ? "Summarize with Gemini AI"
-                  : "Tóm tắt bằng Gemini AI"}
+                  ? "AI Summary"
+                  : "Tóm tắt AI"}
             </button>
+
+            {report.channel_metrics.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllRows((v) => !v)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-[#008446] hover:bg-slate-50"
+              >
+                {showAllRows
+                  ? language === "en"
+                    ? "Top 5"
+                    : "Thu gọn"
+                  : language === "en"
+                    ? `All ${report.channel_metrics.length} channels`
+                    : `Tất cả ${report.channel_metrics.length} kênh`}
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-800">
-          {report.ai_summary}
-        </div>
-      </section>
+        {showAiBox && report.ai_summary && (
+          <div className="mb-4 rounded-lg border border-emerald-100 bg-emerald-50/50 px-3.5 py-2.5 text-xs leading-relaxed text-slate-800">
+            {cleanAiSummary(report.ai_summary)}
+          </div>
+        )}
 
-      {/* Per-Channel KPI Table */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-3 text-sm font-semibold text-slate-900">
-          {language === "en"
-            ? "Channel & Provider Metrics"
-            : "Chỉ số hiệu quả theo Kênh / Nhà cung cấp"}
-        </h3>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+            <thead className="border-b border-slate-200 text-[11px] font-medium text-slate-500">
               <tr>
-                <th className="py-2 pr-3">Kênh · Đối tác</th>
+                <th className="py-2 pr-3">Kênh thu</th>
                 <th className="py-2 pr-3 text-right">Số đơn</th>
-                <th className="py-2 pr-3 text-right">GMV</th>
+                <th className="py-2 pr-3 text-right">Doanh thu</th>
                 <th className="py-2 pr-3 text-right">Tỷ lệ khớp</th>
-                <th className="py-2 pr-3 text-right">Phí hiệu dụng</th>
-                <th className="py-2 pr-3 text-right">Tốc độ (ngày LV)</th>
-                <th className="py-2 text-right">Lệch đang mở</th>
+                <th className="py-2 pr-3 text-right">Phí thực tế</th>
+                <th className="py-2 pr-3 text-right">Chênh lệch</th>
+                <th className="py-2 text-right">Đề xuất</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {report.channel_metrics.map((m) => (
-                <tr
-                  key={`${m.channel_code}-${m.provider_code}-${m.method_code}`}
-                  className="hover:bg-slate-50/80"
-                >
-                  <td className="py-2.5 pr-3">
-                    <div className="font-semibold text-slate-900">
-                      {m.channel_code} · {m.provider_code}
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      {m.method_code}
-                    </div>
-                  </td>
-                  <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
-                    {m.orders}{" "}
-                    {m.exception_orders > 0 && (
-                      <span className="text-red-600">
-                        ({m.exception_orders} lỗi)
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2.5 pr-3 text-right font-medium tabular-nums text-slate-900">
-                    {formatVnd(m.gmv_vnd)}
-                  </td>
-                  <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
-                    {m.match_rate_pct}%
-                  </td>
-                  <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
-                    {m.effective_fee_pct}%
-                  </td>
-                  <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
-                    {m.avg_settlement_speed_bd}
-                  </td>
-                  <td
-                    className={`py-2.5 text-right font-semibold tabular-nums ${
-                      m.open_exposure_vnd > 0
-                        ? "text-amber-700"
-                        : m.open_exposure_vnd < 0
-                          ? "text-red-700"
-                          : "text-slate-600"
+              {visibleMetrics.map((m) => {
+                const key = `${m.channel_code}|${m.provider_code}|${m.method_code}`;
+                const rec = recByKey.get(key);
+                const isSelected = selectedKey === key;
+                return (
+                  <tr
+                    key={key}
+                    onClick={() => setSelectedKey(isSelected ? null : key)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected ? "bg-emerald-50/40" : "hover:bg-slate-50"
                     }`}
                   >
-                    {formatVnd(m.open_exposure_vnd)}
-                  </td>
-                </tr>
-              ))}
+                    <td className="py-2.5 pr-3">
+                      <span className="font-semibold text-slate-900">
+                        {m.channel_code} · {m.provider_code}
+                      </span>
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
+                      {m.orders}
+                      {m.exception_orders > 0 && (
+                        <span className="ml-1 text-red-600">
+                          ({m.exception_orders} lỗi)
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 text-right font-medium tabular-nums text-slate-900">
+                      {formatVnd(m.gmv_vnd)}
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
+                      {m.match_rate_pct}%
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
+                      {m.effective_fee_pct}%
+                    </td>
+                    <td
+                      className={`py-2.5 pr-3 text-right font-semibold tabular-nums ${
+                        m.open_exposure_vnd > 0
+                          ? "text-amber-700"
+                          : m.open_exposure_vnd < 0
+                            ? "text-red-700"
+                            : "text-slate-500"
+                      }`}
+                    >
+                      {m.open_exposure_vnd === 0
+                        ? "—"
+                        : formatVnd(m.open_exposure_vnd)}
+                    </td>
+                    <td className="py-2.5 text-right">
+                      {rec && (
+                        <span
+                          className={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold ${ACTION_BADGE_MAP[rec.action]}`}
+                        >
+                          {actionLabel(rec.action, language)}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
-      </section>
 
-      {/* Actionable Recommendations */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="mb-3 text-sm font-semibold text-slate-900">
-          {language === "en"
-            ? "Channel Recommendations (Keep / Change / Add / Drop)"
-            : "Khuyến nghị hành động theo kênh (Keep / Change / Add / Drop)"}
-        </h3>
-        <div className="space-y-2.5">
-          {report.recommendations.map((rec, idx) => (
-            <div
-              key={`${rec.channel_code}-${rec.provider_code}-${rec.method_code}-${idx}`}
-              className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 sm:flex-row sm:items-start sm:justify-between"
+        {/* One-line rationale only when user clicks a channel row */}
+        {activeRec && (
+          <div className="mt-3 flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+            <p>
+              <strong className="text-slate-900">
+                {activeRec.channel_code} · {activeRec.provider_code}:{" "}
+              </strong>
+              {activeRec.rationale}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSelectedKey(null)}
+              className="shrink-0 text-slate-400 hover:text-slate-700"
             >
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
+              ×
+            </button>
+          </div>
+        )}
+
+        {/* Full detailed list only in Full mode (compact = false) */}
+        {!compact && report.recommendations.length > 0 && (
+          <div className="mt-4 space-y-2 border-t border-slate-100 pt-4">
+            {report.recommendations.map((rec, idx) => (
+              <div
+                key={`${rec.channel_code}-${rec.provider_code}-${idx}`}
+                className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-xs"
+              >
+                <div>
                   <span
-                    className={`rounded border px-2 py-0.5 text-[11px] font-bold ${ACTION_BADGE_MAP[rec.action]}`}
+                    className={`mr-2 rounded border px-1.5 py-0.5 text-[10px] font-bold ${ACTION_BADGE_MAP[rec.action]}`}
                   >
                     {rec.action}
                   </span>
-                  <span className="text-xs font-semibold text-slate-900">
-                    {rec.channel_code} · {rec.provider_code} ({rec.method_code})
-                  </span>
+                  <span className="font-semibold text-slate-900">
+                    {rec.channel_code} · {rec.provider_code}:
+                  </span>{" "}
+                  <span className="text-slate-700">{rec.rationale}</span>
                 </div>
-                <p className="text-xs leading-relaxed text-slate-700">
-                  {rec.rationale}
-                </p>
               </div>
-              <div className="shrink-0 text-right text-[11px] text-slate-500 tabular-nums">
-                <div>Khớp: {rec.match_rate_pct}%</div>
-                <div>Phí: {rec.effective_fee_pct}%</div>
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
-      {/* §6.3 VPBank Alternative */}
+      {/* VPBank Solutions */}
       <VpbankComparisonCard
         alternatives={report.vpbank_alternatives}
         pricingPolicyNote={report.pricing_policy_note}
         language={language}
+        compact={compact}
       />
     </div>
   );

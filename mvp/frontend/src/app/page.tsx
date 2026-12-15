@@ -29,15 +29,15 @@ import ChannelAdvisorView from "@/components/ChannelAdvisorView";
 import AiExplainPanel from "@/components/AiExplainPanel";
 import CopilotChat from "@/components/CopilotChat";
 
-type TabId = "overview" | "triage" | "financing" | "audit" | "advisor";
+type TabId = "overview" | "triage" | "advisor" | "financing" | "audit";
 type SidebarMode = "copilot" | "explain";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "overview", label: "Tổng quan" },
-  { id: "triage", label: "Hàng đợi xử lý" },
-  { id: "financing", label: "Đồng ý vốn & PDPL" },
-  { id: "audit", label: "Nhật ký kiểm toán" },
-  { id: "advisor", label: "Tư vấn kênh & VPBank" },
+  { id: "triage", label: "Đơn cần xử lý" },
+  { id: "advisor", label: "Tối ưu kênh thu" },
+  { id: "financing", label: "Cấp vốn" },
+  { id: "audit", label: "Nhật ký" },
 ];
 
 export default function HomePage() {
@@ -54,11 +54,12 @@ export default function HomePage() {
 
   const [selectedOrder, setSelectedOrder] = useState<OrderFinding | null>(null);
   const [approvalOrder, setApprovalOrder] = useState<OrderFinding | null>(null);
-  const [consentOpen, setConsentOpen] = useState<boolean>(false);
 
   const [privacyMode, setPrivacyMode] = useState<boolean>(true);
   const [aiLanguage, setAiLanguage] = useState<AiLanguage>("vi");
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>("copilot");
+  const [fullView, setFullView] = useState<boolean>(false);
+  const compactMode = !fullView;
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,7 +76,7 @@ export default function HomePage() {
         setError(
           err instanceof Error
             ? err.message
-            : "Không thể tải danh sách hộ kinh doanh"
+            : "Không thể tải danh sách cửa hàng"
         );
       });
   }, []);
@@ -147,35 +148,56 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Header */}
+      {/* Minimalist Top Header */}
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#008446] text-sm font-bold text-white">
+        <div className="mx-auto flex max-w-[1380px] flex-wrap items-center justify-between gap-4 px-6 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#008446] text-xs font-bold text-white">
               VP
             </div>
-            <div>
-              <h1 className="text-base font-semibold leading-tight text-slate-900">
-                Revenue Assurance &amp; Đối soát dòng tiền
-              </h1>
-              <p className="text-xs text-slate-500">
-                Hack4Biz × VPBank SME · Dữ liệu đã ẩn danh PII (PDPL)
-              </p>
-            </div>
+            <h1 className="text-base font-semibold text-slate-900">
+              Đối soát doanh thu
+            </h1>
           </div>
 
-          <div className="flex items-center gap-3">
-            <label
-              htmlFor="merchant-select"
-              className="text-xs font-medium text-slate-600"
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="group"
+              aria-label="Mật độ hiển thị"
+              className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5"
             >
-              Hộ kinh doanh
-            </label>
+              <button
+                type="button"
+                onClick={() => setFullView(false)}
+                aria-pressed={!fullView}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  !fullView
+                    ? "bg-white text-[#008446] shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Gọn
+              </button>
+              <button
+                type="button"
+                onClick={() => setFullView(true)}
+                aria-pressed={fullView}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  fullView
+                    ? "bg-white text-[#008446] shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Đầy đủ
+              </button>
+            </div>
+
             <select
               id="merchant-select"
+              aria-label="Chọn cửa hàng"
               value={merchantId}
               onChange={(e) => handleMerchantChange(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-900 focus:border-[#008446] focus:outline-none focus:ring-2 focus:ring-[#008446]/20"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-900 focus:border-[#008446] focus:outline-none"
             >
               {merchants.length === 0 ? (
                 <option value="">Đang tải...</option>
@@ -185,8 +207,7 @@ export default function HomePage() {
                     {m.merchant_id} ·{" "}
                     {m.business_type === "household"
                       ? "Hộ kinh doanh"
-                      : "Doanh nghiệp"}{" "}
-                    ({m.size_band})
+                      : "Doanh nghiệp"}
                   </option>
                 ))
               )}
@@ -197,7 +218,7 @@ export default function HomePage() {
         {/* Navigation Tabs */}
         <nav
           aria-label="Primary"
-          className="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-6"
+          className="mx-auto flex max-w-[1380px] gap-1 overflow-x-auto px-6"
         >
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
@@ -206,10 +227,10 @@ export default function HomePage() {
                 key={tab.id}
                 type="button"
                 onClick={() => handleTabChange(tab.id)}
-                className={`whitespace-nowrap border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                className={`whitespace-nowrap border-b-2 px-3.5 py-2 text-sm font-medium transition-colors ${
                   active
                     ? "border-[#008446] text-[#008446]"
-                    : "border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                    : "border-transparent text-slate-500 hover:text-slate-900"
                 }`}
               >
                 {tab.label}
@@ -226,13 +247,13 @@ export default function HomePage() {
         onLanguageChange={setAiLanguage}
       />
 
-      {/* Main Content + Dev B AI Copilot & Explain Sidebar */}
-      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-12">
-        <main className="min-w-0 lg:col-span-9">
+      {/* Main Content (8/12) + AI Assistant (4/12) */}
+      <div className="mx-auto grid max-w-[1380px] grid-cols-1 gap-6 px-6 py-5 lg:grid-cols-12">
+        <main className="min-w-0 lg:col-span-8">
           {error && (
             <div
               role="alert"
-              className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+              className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-800"
             >
               <span>{error}</span>
               <button
@@ -247,13 +268,15 @@ export default function HomePage() {
           )}
 
           {loading && (
-            <p className="mb-4 text-sm text-slate-500">
-              Đang đồng bộ dữ liệu đối soát...
-            </p>
+            <p className="mb-3 text-xs text-slate-400">Đang cập nhật...</p>
           )}
 
           {activeTab === "overview" && overview && (
-            <OverviewDashboard overview={overview} nonSales={nonSales} />
+            <OverviewDashboard
+              overview={overview}
+              nonSales={nonSales}
+              compact={compactMode}
+            />
           )}
 
           {activeTab === "triage" && (
@@ -262,46 +285,35 @@ export default function HomePage() {
               onlyExceptions={onlyExceptions}
               onToggleOnlyExceptions={setOnlyExceptions}
               onSelectOrder={handleSelectOrder}
+              compact={compactMode}
+            />
+          )}
+
+          {activeTab === "advisor" && merchantId && (
+            <ChannelAdvisorView
+              merchantId={merchantId}
+              language={aiLanguage}
+              compact={compactMode}
             />
           )}
 
           {activeTab === "financing" && merchantId && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-5">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    Chia sẻ dữ liệu vốn &amp; Kiểm soát đồng ý (PDPL)
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    Chỉ chia sẻ chỉ số doanh thu đã xác minh, không kèm PII
-                    khách hàng.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setConsentOpen(true)}
-                  className="rounded-lg bg-[#008446] px-4 py-2 text-sm font-medium text-white hover:bg-[#006837]"
-                >
-                  Mở cổng đồng ý
-                </button>
-              </div>
-              <ConsentModal
-                isOpen={true}
-                inline={true}
-                merchantId={merchantId}
-                onClose={() => setConsentOpen(false)}
-                onConsentGranted={() => {
-                  void refreshMerchantData(merchantId, onlyExceptions);
-                }}
-              />
-            </div>
+            <ConsentModal
+              isOpen={true}
+              inline={true}
+              merchantId={merchantId}
+              onClose={() => {}}
+              onConsentGranted={() => {
+                void refreshMerchantData(merchantId, onlyExceptions);
+              }}
+            />
           )}
 
           {activeTab === "audit" && (
             <section className="rounded-xl border border-slate-200 bg-white p-5">
               <div className="mb-4 flex items-center justify-between">
                 <h2 className="text-base font-semibold text-slate-900">
-                  Nhật ký kiểm toán (chỉ ghi thêm — immutable)
+                  Nhật ký hệ thống
                 </h2>
                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
                   {auditLogs.length} bản ghi
@@ -309,14 +321,13 @@ export default function HomePage() {
               </div>
               {auditLogs.length === 0 ? (
                 <p className="py-8 text-center text-sm text-slate-500">
-                  Chưa có sự kiện kiểm toán cho hộ kinh doanh này.
+                  Chưa có bản ghi nào.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 font-medium text-slate-500">
                       <tr>
-                        <th className="py-2 pr-4">Mã</th>
                         <th className="py-2 pr-4">Sự kiện</th>
                         <th className="py-2 pr-4">Đơn hàng</th>
                         <th className="py-2 pr-4">Người thực hiện</th>
@@ -324,51 +335,50 @@ export default function HomePage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {auditLogs.map((log) => (
-                        <tr key={log.audit_id}>
-                          <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">
-                            {log.audit_id}
-                          </td>
-                          <td className="py-2.5 pr-4 font-medium text-slate-900">
-                            {log.event_type}
-                          </td>
-                          <td className="py-2.5 pr-4 font-mono text-xs text-slate-600">
-                            {log.order_id ?? "—"}
-                          </td>
-                          <td className="py-2.5 pr-4 text-slate-700">
-                            {log.actor}
-                          </td>
-                          <td className="py-2.5 text-xs text-slate-500 tabular-nums">
-                            {log.created_at}
-                          </td>
-                        </tr>
-                      ))}
+                      {(compactMode ? auditLogs.slice(0, 8) : auditLogs).map(
+                        (log) => (
+                          <tr key={log.audit_id}>
+                            <td className="py-2.5 pr-4 font-medium text-slate-900">
+                              {log.event_type}
+                            </td>
+                            <td className="py-2.5 pr-4 font-mono text-slate-600">
+                              {log.order_id ?? "—"}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-700">
+                              {log.actor}
+                            </td>
+                            <td className="py-2.5 text-slate-500 tabular-nums">
+                              {log.created_at}
+                            </td>
+                          </tr>
+                        )
+                      )}
                     </tbody>
                   </table>
                 </div>
               )}
 
               {approvals.length > 0 && (
-                <div className="mt-6 border-t border-slate-200 pt-5">
-                  <h3 className="mb-3 text-sm font-semibold text-slate-900">
+                <div className="mt-5 border-t border-slate-100 pt-4">
+                  <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
                     Đề xuất phê duyệt ({approvals.length})
                   </h3>
                   <div className="space-y-2">
                     {approvals.map((p) => (
                       <div
                         key={p.proposal_id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
                       >
                         <div>
-                          <span className="font-mono text-xs font-medium text-slate-700">
-                            {p.proposal_id}
+                          <span className="font-semibold text-slate-900">
+                            {p.order_id}
                           </span>{" "}
-                          · <span className="font-medium">{p.order_id}</span> ·{" "}
+                          ·{" "}
                           <span className="text-slate-600">
                             {p.root_cause_code}
                           </span>
                         </div>
-                        <span className="rounded-full bg-[#e6f4ec] px-2.5 py-0.5 text-xs font-medium text-[#006837]">
+                        <span className="rounded-full bg-[#e6f4ec] px-2 py-0.5 font-medium text-[#006837]">
                           {p.status}
                         </span>
                       </div>
@@ -378,54 +388,47 @@ export default function HomePage() {
               )}
             </section>
           )}
-
-          {activeTab === "advisor" && merchantId && (
-            <ChannelAdvisorView merchantId={merchantId} language={aiLanguage} />
-          )}
         </main>
 
-        {/* Dev B AI Copilot & Order Explainer Sidebar */}
-        <aside className="lg:col-span-3">
-          <div className="sticky top-28 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
+        {/* Minimalist AI Assistant Sidebar */}
+        <aside className="lg:col-span-4">
+          <div className="sticky top-24 rounded-xl border border-slate-200 bg-white p-4">
+            <div className="mb-3 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-900">
-                RevAssure AI Agent
+                Trợ lý AI
               </h2>
-              <span className="rounded-full bg-[#e6f4ec] px-2 py-0.5 text-[10px] font-semibold text-[#006837]">
-                Gemini + Guardrails
-              </span>
             </div>
 
             <div
               role="tablist"
               aria-label="Chế độ Trợ lý AI"
-              className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1"
+              className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-0.5"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={sidebarMode === "copilot"}
                 onClick={() => setSidebarMode("copilot")}
-                className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
                   sidebarMode === "copilot"
                     ? "bg-white text-[#008446] shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Copilot Chat
+                Hỏi đáp nhanh
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={sidebarMode === "explain"}
                 onClick={() => setSidebarMode("explain")}
-                className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
                   sidebarMode === "explain"
                     ? "bg-white text-[#008446] shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Giải thích &amp; Nháp
+                Phân tích đơn
               </button>
             </div>
 
@@ -448,7 +451,7 @@ export default function HomePage() {
         </aside>
       </div>
 
-      {/* Drawers & Modals (Lưu — Dev A) */}
+      {/* Drawers & Modals */}
       <ForensicDrawer
         order={selectedOrder}
         onClose={() => setSelectedOrder(null)}
@@ -463,17 +466,6 @@ export default function HomePage() {
         isOpen={approvalOrder !== null}
         onClose={() => setApprovalOrder(null)}
         onUpdated={() => {
-          if (merchantId) {
-            void refreshMerchantData(merchantId, onlyExceptions);
-          }
-        }}
-      />
-
-      <ConsentModal
-        isOpen={consentOpen}
-        merchantId={merchantId}
-        onClose={() => setConsentOpen(false)}
-        onConsentGranted={() => {
           if (merchantId) {
             void refreshMerchantData(merchantId, onlyExceptions);
           }

@@ -290,6 +290,55 @@ def _fallback_chat_answer(
             return f"Merchant {merchant_id} currently has 0 P0 customer-money exceptions."
         return f"Cửa hàng {merchant_id} hiện không có đơn P0 nào đang giữ thừa tiền của khách."
 
+    if any(k in q_low for k in ("ngày mấy", "hôm nay", "what date", "today", "what day", "mấy giờ")):
+        from datetime import datetime
+
+        now_str = datetime.now().strftime("%d/%m/%Y")
+        if language == "en":
+            return (
+                f"Today is {now_str}. You are viewing reconciliation data for {merchant_id} "
+                f"({summary.get('total_orders', 0)} orders, sandbox dataset). "
+                "Ask me about open discrepancies, P0 orders, or channel optimization."
+            )
+        return (
+            f"Hôm nay là ngày {now_str}. Bạn đang xem dữ liệu đối soát của {merchant_id} "
+            f"({summary.get('total_orders', 0)} đơn trong sandbox). "
+            "Bạn có thể hỏi tôi về đơn lệch tiền, đơn P0 hoặc tối ưu kênh thu tiền."
+        )
+
+    if any(k in q_low for k in ("xin chào", "chào", "hello", "bạn là ai", "giúp được gì", "làm được gì")) or q_low.strip() in {"hi", "help"}:
+        if language == "en":
+            return (
+                f"Hello! I am RevAssure AI Copilot for {merchant_id}. I can help you: "
+                "(1) find P0/P1 discrepancy orders, (2) explain root causes & draft masked claims, "
+                "and (3) compare payment channels & VPBank alternatives."
+            )
+        return (
+            f"Xin chào! Tôi là trợ lý RevAssure AI cho {merchant_id}. Tôi có thể hỗ trợ: "
+            "(1) tra cứu đơn lệch tiền / P0 giữ tiền khách, (2) giải thích nguyên nhân & soạn nháp khiếu nại đã che PII, "
+            "và (3) tư vấn kênh thu tiền & giải pháp VPBank."
+        )
+
+    domain_keywords = (
+        "đơn", "order", "tiền", "phí", "fee", "kênh", "channel", "vpbank",
+        "đối soát", "reconcil", "tổng quan", "overview", "summary", "aml",
+        "topup", "cod", "vnpay", "momo", "zalopay", "shopee", "tiktok", "grab",
+        "lệch", "payout", "settlement", "hoàn", "refund", "chờ", "transit",
+        "doanh thu", "gmv", "ageing", "quá hạn", "overdue", "mch-", "ord-", "ctr-", "bnk-", "jnl-",
+    )
+    if not any(k in q_low for k in domain_keywords):
+        if language == "en":
+            return (
+                f"I am RevAssure AI Copilot focused on revenue reconciliation for {merchant_id}, "
+                "so I cannot answer off-topic questions. Try asking: "
+                "\"Which orders hold customer money?\" or \"Why hasn't ORD-02186 settled yet?\""
+            )
+        return (
+            f"Câu hỏi này nằm ngoài phạm vi đối soát dòng tiền của RevAssure AI ({merchant_id}). "
+            "Bạn hãy thử hỏi về đơn hàng hoặc dòng tiền, ví dụ: "
+            "\"Đơn nào đang giữ tiền của khách hàng?\" hoặc \"Tổng quan doanh thu của cửa hàng\"."
+        )
+
     cites = ", ".join(citations[:8]) if citations else merchant_id
     if language == "en":
         return (
