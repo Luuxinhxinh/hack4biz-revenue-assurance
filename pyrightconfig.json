@@ -1,0 +1,22 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.12",
+  "extraPaths": [
+    "mvp/backend"
+  ],
+  "executionEnvironments": [
+    {
+      "root": "mvp/backend",
+      "extraPaths": [
+        "mvp/backend"
+      ]
+    },
+    {
+      "root": "mvp/tests",
+      "extraPaths": [
+        "mvp/backend"
+      ]
+    }
+  ]
+}

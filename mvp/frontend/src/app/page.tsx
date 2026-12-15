@@ -11,6 +11,7 @@ import {
   listOrders,
 } from "@/lib/api";
 import type {
+  AiLanguage,
   ApprovalProposal,
   AuditLogEntry,
   Merchant,
@@ -23,19 +24,20 @@ import TriageQueue from "@/components/TriageQueue";
 import ForensicDrawer from "@/components/ForensicDrawer";
 import ApprovalModal from "@/components/ApprovalModal";
 import ConsentModal from "@/components/ConsentModal";
+import PrivacyToggleBanner from "@/components/PrivacyToggleBanner";
+import ChannelAdvisorView from "@/components/ChannelAdvisorView";
+import AiExplainPanel from "@/components/AiExplainPanel";
+import CopilotChat from "@/components/CopilotChat";
 
 type TabId = "overview" | "triage" | "financing" | "audit" | "advisor";
+type SidebarMode = "copilot" | "explain";
 
-const TABS: { id: TabId; label: string; devB?: boolean }[] = [
+const TABS: { id: TabId; label: string }[] = [
   { id: "overview", label: "Tổng quan" },
   { id: "triage", label: "Hàng đợi xử lý" },
   { id: "financing", label: "Đồng ý vốn & PDPL" },
   { id: "audit", label: "Nhật ký kiểm toán" },
-  {
-    id: "advisor",
-    label: "Tư vấn kênh & VPBank",
-    devB: true,
-  },
+  { id: "advisor", label: "Tư vấn kênh & VPBank" },
 ];
 
 export default function HomePage() {
@@ -53,6 +55,10 @@ export default function HomePage() {
   const [selectedOrder, setSelectedOrder] = useState<OrderFinding | null>(null);
   const [approvalOrder, setApprovalOrder] = useState<OrderFinding | null>(null);
   const [consentOpen, setConsentOpen] = useState<boolean>(false);
+
+  const [privacyMode, setPrivacyMode] = useState<boolean>(true);
+  const [aiLanguage, setAiLanguage] = useState<AiLanguage>("vi");
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>("copilot");
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,18 +213,20 @@ export default function HomePage() {
                 }`}
               >
                 {tab.label}
-                {tab.devB && (
-                  <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-                    Dev B
-                  </span>
-                )}
               </button>
             );
           })}
         </nav>
       </header>
 
-      {/* Main Content + Dev B Copilot Placeholder Sidebar */}
+      <PrivacyToggleBanner
+        privacyMode={privacyMode}
+        onToggle={setPrivacyMode}
+        language={aiLanguage}
+        onLanguageChange={setAiLanguage}
+      />
+
+      {/* Main Content + Dev B AI Copilot & Explain Sidebar */}
       <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-6 py-6 lg:grid-cols-12">
         <main className="min-w-0 lg:col-span-9">
           {error && (
@@ -371,29 +379,71 @@ export default function HomePage() {
             </section>
           )}
 
-          {activeTab === "advisor" && (
-            <section className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
-              <p className="text-sm font-semibold text-slate-800">
-                Channel Advisory &amp; VPBank — Dương (Dev B)
-              </p>
-              <p className="mt-1.5 text-xs text-slate-500">
-                Placeholder slot reserved for ChannelAdvisorView and
-                VpbankComparisonCard.
-              </p>
-            </section>
+          {activeTab === "advisor" && merchantId && (
+            <ChannelAdvisorView merchantId={merchantId} language={aiLanguage} />
           )}
         </main>
 
-        {/* Sidebar placeholder slot for Dev B */}
+        {/* Dev B AI Copilot & Order Explainer Sidebar */}
         <aside className="lg:col-span-3">
-          <div className="sticky top-28 rounded-xl border border-dashed border-slate-300 bg-white p-5">
-            <h2 className="text-sm font-semibold text-slate-800">
-              AI Copilot — Dương (Dev B)
-            </h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-500">
-              Placeholder slot reserved for CopilotChat, AiExplainPanel, and
-              PrivacyToggleBanner.
-            </p>
+          <div className="sticky top-28 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <h2 className="text-sm font-semibold text-slate-900">
+                RevAssure AI Agent
+              </h2>
+              <span className="rounded-full bg-[#e6f4ec] px-2 py-0.5 text-[10px] font-semibold text-[#006837]">
+                Gemini + Guardrails
+              </span>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Chế độ Trợ lý AI"
+              className="mb-3 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarMode === "copilot"}
+                onClick={() => setSidebarMode("copilot")}
+                className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                  sidebarMode === "copilot"
+                    ? "bg-white text-[#008446] shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Copilot Chat
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sidebarMode === "explain"}
+                onClick={() => setSidebarMode("explain")}
+                className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors ${
+                  sidebarMode === "explain"
+                    ? "bg-white text-[#008446] shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Giải thích &amp; Nháp
+              </button>
+            </div>
+
+            {sidebarMode === "copilot" ? (
+              <CopilotChat
+                merchantId={merchantId}
+                language={aiLanguage}
+                privacyMode={privacyMode}
+              />
+            ) : (
+              <AiExplainPanel
+                merchantId={merchantId}
+                orders={orders}
+                selectedOrder={selectedOrder}
+                language={aiLanguage}
+                privacyMode={privacyMode}
+              />
+            )}
           </div>
         </aside>
       </div>

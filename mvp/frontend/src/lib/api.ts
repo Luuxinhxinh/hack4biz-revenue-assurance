@@ -1,15 +1,21 @@
 import type {
+  AiLanguage,
   ApprovalListResponse,
   ApprovalProposal,
   ApproveProposalPayload,
   AuditListResponse,
   ConsentRecord,
+  CopilotChatPayload,
+  CopilotChatResponse,
   CreateApprovalPayload,
+  DraftClaimResponse,
   FinancingReadinessResponse,
   GrantConsentPayload,
+  MerchantChannelsResponse,
   MerchantListResponse,
   MerchantOverview,
   NonSalesResponse,
+  OrderExplainResponse,
   OrderFinding,
   OrderListResponse,
 } from "./types";
@@ -147,5 +153,64 @@ export function getFinancingReadiness(
 export function listAuditLogs(merchantId: string): Promise<AuditListResponse> {
   return request<AuditListResponse>(
     `/api/merchants/${encodeURIComponent(merchantId)}/audit`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Dev B (Dương) — Channel Advisor (§6.3 VPBank) & AI Agent Endpoints
+// ---------------------------------------------------------------------------
+
+export function getMerchantChannels(
+  merchantId: string,
+  language: AiLanguage = "vi",
+  useAiSummary = false
+): Promise<MerchantChannelsResponse> {
+  const qs = new URLSearchParams({
+    language,
+    use_ai_summary: String(useAiSummary),
+  });
+  return request<MerchantChannelsResponse>(
+    `/api/merchants/${encodeURIComponent(merchantId)}/channels?${qs.toString()}`
+  );
+}
+
+export function explainOrder(
+  merchantId: string,
+  orderId: string,
+  language: AiLanguage = "vi"
+): Promise<OrderExplainResponse> {
+  return request<OrderExplainResponse>(
+    `/api/merchants/${encodeURIComponent(merchantId)}/orders/${encodeURIComponent(orderId)}/explain`,
+    {
+      method: "POST",
+      body: JSON.stringify({ language }),
+    }
+  );
+}
+
+export function draftOrderClaim(
+  merchantId: string,
+  orderId: string,
+  language: AiLanguage = "vi"
+): Promise<DraftClaimResponse> {
+  return request<DraftClaimResponse>(
+    `/api/merchants/${encodeURIComponent(merchantId)}/orders/${encodeURIComponent(orderId)}/draft-claim`,
+    {
+      method: "POST",
+      body: JSON.stringify({ language }),
+    }
+  );
+}
+
+export function chatWithCopilot(
+  merchantId: string,
+  payload: CopilotChatPayload
+): Promise<CopilotChatResponse> {
+  return request<CopilotChatResponse>(
+    `/api/merchants/${encodeURIComponent(merchantId)}/chat`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
   );
 }

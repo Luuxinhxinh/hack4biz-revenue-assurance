@@ -267,3 +267,126 @@ export interface AuditListResponse {
   count: number;
   audit_logs: AuditLogEntry[];
 }
+
+// ---------------------------------------------------------------------------
+// Dev B (Dương) — Channel Advisor (§6.3 VPBank) & AI Agent Contracts
+// ---------------------------------------------------------------------------
+
+export type AiLanguage = "vi" | "en";
+export type ChannelAction = "KEEP" | "CHANGE_PROVIDER" | "ADD" | "DROP";
+
+export interface ChannelMetric {
+  channel_code: string;
+  provider_code: string;
+  method_code: string;
+  orders: number;
+  clean_orders: number;
+  exception_orders: number;
+  gmv_vnd: number;
+  customer_payable_vnd: number;
+  contractual_net_vnd: number;
+  deductions_vnd: number;
+  open_exposure_vnd: number;
+  positive_exposure_vnd: number;
+  excess_customer_money_vnd: number;
+  root_cause_counts: Record<string, number>;
+  match_rate_pct: number;
+  effective_fee_pct: number;
+  avg_settlement_speed_bd: number;
+}
+
+export interface ChannelRecommendation {
+  channel_code: string;
+  provider_code: string;
+  method_code: string;
+  action: ChannelAction;
+  match_rate_pct: number;
+  effective_fee_pct: number;
+  open_exposure_vnd: number;
+  rationale: string;
+}
+
+export interface VpbankAlternative {
+  vpbank_product: string;
+  snapshot_source: string;
+  mapped_sandbox_rails: string[];
+  uses_sandbox_contract_fee: boolean;
+  pricing_disclosure: string;
+  illustrative_fee_note: string;
+  illustrative_sla_note: string;
+  comparison_with_top_choice: string;
+  what_makes_vpbank_better: string;
+}
+
+export interface MerchantChannelsResponse {
+  merchant_id: string;
+  merchant_name: string;
+  business_type: string | null;
+  size_band: string | null;
+  current_bank: string | null;
+  language: AiLanguage;
+  channel_metrics: ChannelMetric[];
+  recommendations: ChannelRecommendation[];
+  vpbank_alternatives: VpbankAlternative[];
+  pricing_policy_note: string;
+  ai_summary: string;
+  llm_mode_used: string;
+}
+
+export interface OrderExplainResponse {
+  merchant_id: string;
+  order_id: string;
+  root_cause_code: string;
+  priority_tier: PriorityTier;
+  is_exception: boolean;
+  contractual_net_vnd: number | null;
+  actual_settled_vnd: number;
+  open_exposure_vnd: number;
+  expected_payout_date: string | null;
+  grace_deadline_date: string | null;
+  default_owner: string;
+  approval_tier: ApprovalTier;
+  requires_dual_approval: boolean;
+  execution_mode: "PROPOSAL_ONLY";
+  language: AiLanguage;
+  llm_mode_used: string;
+  fallback_reason: string | null;
+  citations: string[];
+  citations_verified: boolean;
+  explanation: string;
+}
+
+export interface DraftClaimResponse {
+  merchant_id: string;
+  order_id: string;
+  root_cause_code: string;
+  accountable_owner: string;
+  action_amount_vnd: number;
+  open_exposure_vnd: number;
+  modifies_books: boolean;
+  requires_dual_approval: boolean;
+  approval_tier: ApprovalTier;
+  execution_mode: "PROPOSAL_ONLY";
+  language: AiLanguage;
+  llm_mode_used: string;
+  fallback_reason: string | null;
+  citations: string[];
+  draft_text: string;
+}
+
+export interface CopilotChatPayload {
+  message: string;
+  language?: AiLanguage;
+}
+
+export interface CopilotChatResponse {
+  merchant_id: string;
+  language: AiLanguage;
+  refused: boolean;
+  refusal_reason: string | null;
+  execution_mode: "PROPOSAL_ONLY";
+  llm_mode_used: string;
+  fallback_reason: string | null;
+  citations: string[];
+  answer: string;
+}
