@@ -1,7 +1,15 @@
 export interface Merchant {
   merchant_id: string;
+  legal_name?: string;
+  trade_name?: string;
   business_type: string;
   size_band: string;
+  industry_name?: string;
+  city?: string;
+  district?: string;
+  bank_name?: string;
+  bank_account_no?: string;
+  channels?: string;
   [key: string]: unknown;
 }
 

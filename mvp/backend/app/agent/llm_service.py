@@ -115,6 +115,39 @@ def verify_and_ground_citations(
     return f"{text}{footer}", False
 
 
+_VI_CAUSE_LABELS: dict[str, str] = {
+    "COD_NOT_REMITTED": "COD đã thu nhưng chưa nộp về",
+    "DUPLICATE_CAPTURE": "Khách bị trừ tiền hai lần (P0)",
+    "CANCEL_NOT_REFUNDED": "Đơn hủy nhưng chưa hoàn tiền khách (P0)",
+    "ORDER_MAPPING_ERROR": "Gắn nhầm mã đơn hàng",
+    "TRANSFER_UNMATCHED": "Chuyển khoản chưa khớp mã đơn",
+    "FEE_OVERCHARGE": "Phí thu cao hơn hợp đồng",
+    "SETTLEMENT_LATE": "Tiền về chậm quá hạn cam kết",
+    "PROVIDER_HOLD": "Nhà cung cấp đang tạm giữ tiền",
+    "CHARGEBACK": "Bị ghi nợ tranh chấp thẻ",
+    "REFUND_NOT_SYNCED": "Đã hoàn tiền nhưng sổ chưa đảo",
+    "FALSE_PAYMENT_SUCCESS": "Báo đã thu nhưng chưa có tiền về",
+    "PARTIAL_PAYMENT": "Khách thanh toán thiếu",
+    "CASH_DRAWER_SHORT": "Tiền mặt cuối ca bị thiếu",
+    "PLATFORM_SUBSIDY_MISSING": "Chưa ghi nhận trợ giá sàn",
+    "FEE_NOT_ACCRUED": "Chưa hạch toán phí cổng",
+    "COMMISSION_NOT_ACCRUED": "Chưa hạch toán hoa hồng sàn",
+    "WITHHOLDING_NOT_ACCRUED": "Chưa ghi nhận thuế khấu trừ",
+    "STALE_FEE_SCHEDULE": "Nội bộ đang áp dụng biểu phí cũ",
+    "SHIPPING_OMITTED": "Quyết toán thiếu tiền phí ship",
+    "PAYOUT_NETTING": "Bị phạt payout dù giao đúng hạn",
+}
+
+_VI_OWNER_LABELS: dict[str, str] = {
+    "carrier_ops": "Vận hành giao vận",
+    "payment_ops": "Đối soát cổng thanh toán",
+    "merchant_finance": "Kế toán cửa hàng",
+    "bank_recon": "Đối soát ngân hàng",
+    "store_ops": "Quản lý cửa hàng",
+    "marketplace_ops": "Vận hành sàn TMĐT",
+}
+
+
 def _fallback_explain(finding: dict[str, Any], language: str) -> str:
     oid = finding["order_id"]
     code = finding["root_cause_code"]
@@ -125,24 +158,28 @@ def _fallback_explain(finding: dict[str, Any], language: str) -> str:
     grace = finding.get("grace_deadline_date") or "N/A"
     owner = finding.get("default_owner") or "ops"
     tier = finding.get("approval_tier") or "NONE"
+    prov = finding.get("provider_code") or finding.get("channel_code") or "đối tác"
+    days_overdue = finding.get("days_overdue") or 0
     cites = ", ".join(extract_citations(finding))
 
     if language == "en":
         if code == "IN_TRANSIT":
             return (
-                f"Order {oid} is safely IN_TRANSIT (not a loss). Contractual net is "
-                f"{net:,} VND (expected payout {exp_date}, grace deadline {grace}). "
-                f"Open exposure is 0 VND. Next step: No action needed — wait until {grace}. "
-                f"Citations: {cites}."
+                f"• Status: Order {oid} is safely IN_TRANSIT (not a loss).\n"
+                f"• Numbers: Contractual net {net:,} VND · Open exposure: 0 VND.\n"
+                f"• Timeline: Expected payout {exp_date} (grace deadline {grace}).\n"
+                f"• Next step: Wait until {grace} — do not open a claim.\n"
+                f"• Citations: {cites}."
             )
         if code == "NONE":
             return (
-                f"Order {oid} is fully reconciled (NONE). Contractual net ({net:,} VND) "
-                f"matches actual payout ({settled:,} VND) and books. Open exposure is 0 VND. "
-                f"No action needed. Citations: {cites}."
+                f"• Status: Order {oid} is fully reconciled (NONE).\n"
+                f"• Numbers: Contractual net {net:,} VND matches settled {settled:,} VND (0 VND exposure).\n"
+                f"• Next step: No action needed.\n"
+                f"• Citations: {cites}."
             )
         status_note = (
-            f"Customer money held in excess ({abs(exposure):,} VND — P0 Customer Money First)"
+            f"Customer money held in excess ({abs(exposure):,} VND — P0)"
             if exposure < 0
             else (
                 f"Merchant funds at risk ({exposure:,} VND)"
@@ -151,40 +188,53 @@ def _fallback_explain(finding: dict[str, Any], language: str) -> str:
             )
         )
         return (
-            f"Order {oid} is classified as {code}: {status_note}. "
-            f"Engine figures — contractual net: {net:,} VND, actual settled: {settled:,} VND, "
-            f"open exposure: {exposure:,} VND. Evidence: {finding.get('reason_detail', '')} "
-            f"Proposed next step (PROPOSAL_ONLY, owner={owner}, approval={tier}): "
-            f"{finding.get('proposed_action', '')} Citations: {cites}."
+            f"• Issue ({code}): {status_note}.\n"
+            f"• Numbers: Contractual net {net:,} VND · Settled {settled:,} VND · Open exposure {exposure:,} VND.\n"
+            f"• Details: {finding.get('reason_detail', '')}\n"
+            f"• Next step (PROPOSAL_ONLY · {owner} · {tier}): {finding.get('proposed_action', '')}\n"
+            f"• Citations: {cites}."
         )
 
-    # Vietnamese plain-language fallback
+    # Vietnamese plain-language, scannable bullet layout
     if code == "IN_TRANSIT":
         return (
-            f"Đơn {oid} đang trong hạn chờ tiền về (IN_TRANSIT — CHƯA MẤT TIỀN). "
-            f"Số tiền net hợp đồng dự kiến là {net:,}đ (ngày về dự kiến {exp_date}, hạn ân hạn {grace}). "
-            f"Số tiền lệch hiện tại: 0đ. Việc cần làm: KHÔNG khiếu nại, KHÔNG ghi lỗ — chỉ chờ đến hết ngày {grace}. "
-            f"Chứng từ đối chiếu: {cites}."
+            f"• Tình trạng: Đơn {oid} đang chờ tiền về đúng hạn (IN_TRANSIT — CHƯA MẤT TIỀN).\n"
+            f"• Số tiền: Net hợp đồng {net:,}đ · Tiền lệch hiện tại: 0đ.\n"
+            f"• Mốc thời gian: Dự kiến về {exp_date} (hết ân hạn {grace}).\n"
+            f"• Việc cần làm: Chưa cần khiếu nại hay ghi lỗ — chỉ theo dõi đến hết {grace}.\n"
+            f"• Chứng từ: {cites}."
         )
     if code == "NONE":
         return (
-            f"Đơn {oid} đã khớp hoàn toàn (NONE). Tiền net hợp đồng ({net:,}đ) khớp với tiền thực nhận ({settled:,}đ) "
-            f"và sổ sách, lệch 0đ. Không cần xử lý thêm. Chứng từ: {cites}."
+            f"• Tình trạng: Đơn {oid} đã khớp hoàn toàn (NONE).\n"
+            f"• Số tiền: Net hợp đồng {net:,}đ khớp tiền về {settled:,}đ (lệch 0đ).\n"
+            f"• Việc cần làm: Không cần xử lý thêm.\n"
+            f"• Chứng từ: {cites}."
         )
+
+    cause_vi = _VI_CAUSE_LABELS.get(code, code)
+    owner_vi = _VI_OWNER_LABELS.get(owner, owner)
+    tier_vi = "Duyệt 2 người (L2 Maker-Checker)" if tier == "L2_MAKER_CHECKER" else "Duyệt 1 người (L1)"
+
     if exposure < 0:
-        status_note = f"Quán đang giữ thừa tiền của khách {abs(exposure):,}đ (Ưu tiên số 1 - P0 Tiền khách hàng)"
+        status_note = f"Đang giữ thừa tiền của khách {abs(exposure):,}đ (Ưu tiên P0)"
+        action_vi = f"Tạo đề xuất hoàn tiền / điều chỉnh sổ {abs(exposure):,}đ với {prov}."
     elif exposure > 0:
-        status_note = f"Quán đang thiếu/có nguy cơ mất {exposure:,}đ"
+        status_note = f"Đang thiếu / có nguy cơ mất {exposure:,}đ"
+        action_vi = f"Tạo đề xuất khiếu nại / truy thu {exposure:,}đ từ {prov} (đã che PII)."
     else:
-        status_note = "Tiền thực tế đã về đủ, chỉ cần điều chỉnh sổ sách kế toán (lệch tiền mặt 0đ)"
+        status_note = "Tiền đã về đủ, chỉ cần điều chỉnh sổ sách (lệch tiền mặt 0đ)"
+        action_vi = "Tạo đề xuất hạch toán điều chỉnh sổ kế toán."
 
     net_str = f"{net:,}đ" if isinstance(net, int) else "chưa xác định"
+    overdue_note = f" · Quá hạn {days_overdue} ngày LV" if days_overdue > 0 else ""
+
     return (
-        f"Đơn {oid} thuộc nhóm {code}: {status_note}. "
-        f"Số liệu đối soát — net hợp đồng: {net_str}, thực nhận: {settled:,}đ, số tiền lệch: {exposure:,}đ. "
-        f"Chi tiết: {finding.get('reason_detail', '')} "
-        f"Đề xuất xử lý (PROPOSAL_ONLY — bắt buộc có người duyệt, đội phụ trách: {owner}, cấp duyệt: {tier}): "
-        f"{finding.get('proposed_action', '')} Chứng từ gốc: {cites}."
+        f"• Nguyên nhân: {cause_vi} — {status_note}.\n"
+        f"• Số tiền: Net hợp đồng {net_str} · Đã về {settled:,}đ · Đang lệch {exposure:,}đ.\n"
+        f"• Mốc đối soát: Dự kiến {exp_date} · Hết ân hạn {grace}{overdue_note}.\n"
+        f"• Việc cần làm ({tier_vi}): {action_vi} (Phụ trách: {owner_vi}).\n"
+        f"• Chứng từ: {cites}."
     )
 
 
@@ -338,6 +388,41 @@ def _fallback_chat_answer(
             "Bạn hãy thử hỏi về đơn hàng hoặc dòng tiền, ví dụ: "
             "\"Đơn nào đang giữ tiền của khách hàng?\" hoặc \"Tổng quan doanh thu của cửa hàng\"."
         )
+
+    if any(k in q_low for k in ("tiền đã về", "đã về", "thực nhận", "settled", "received")):
+        settled = summary.get("total_settled_vnd", 0)
+        deduct = summary.get("total_deductions_vnd", 0)
+        cnet = summary.get("total_contractual_net_vnd", 0)
+        if language == "en":
+            return (
+                f"Settled to {merchant_id}'s bank account: {settled:,} VND "
+                f"(after {deduct:,} VND fees/deductions; contractual net across all orders: {cnet:,} VND)."
+            )
+        return (
+            f"Tiền bán hàng đã về tài khoản ({merchant_id}): {settled:,}đ "
+            f"(đã trừ phí & khấu trừ {deduct:,}đ; tổng thực nhận theo hợp đồng là {cnet:,}đ)."
+        )
+
+    if any(k in q_low for k in ("doanh thu", "gmv", "bán được", "revenue", "sales")):
+        gmv = summary.get("total_gmv_vnd", 0)
+        total_ord = summary.get("total_orders", 0)
+        exc_ord = summary.get("exception_orders", 0)
+        if language == "en":
+            return (
+                f"Total sales GMV for {merchant_id}: {gmv:,} VND across {total_ord} orders "
+                f"({exc_ord} exception orders under review)."
+            )
+        return (
+            f"Tổng doanh thu bán hàng (GMV) của {merchant_id}: {gmv:,}đ "
+            f"trên {total_ord} đơn hàng (trong đó có {exc_ord} đơn lệch cần kiểm tra)."
+        )
+
+    if any(k in q_low for k in ("phí", "khấu trừ", "fee", "deduction")):
+        fee_pct = summary.get("effective_fee_pct", 0)
+        deduct = summary.get("total_deductions_vnd", 0)
+        if language == "en":
+            return f"Effective fee rate for {merchant_id}: {fee_pct}% (total deductions: {deduct:,} VND)."
+        return f"Tổng phí & khấu trừ của {merchant_id}: {deduct:,}đ (tỷ lệ phí thực tế {fee_pct}%)."
 
     cites = ", ".join(citations[:8]) if citations else merchant_id
     if language == "en":

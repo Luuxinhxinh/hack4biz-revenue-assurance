@@ -15,11 +15,13 @@ export interface CopilotChatProps {
   merchantId: string;
   language: AiLanguage;
   privacyMode: boolean;
+  spacious?: boolean;
 }
 
 export default function CopilotChat({
   merchantId,
   language,
+  spacious = false,
 }: CopilotChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState<string>("");
@@ -83,7 +85,11 @@ export default function CopilotChat({
   };
 
   return (
-    <div className="flex flex-col space-y-2.5">
+    <div
+      className={`flex flex-col space-y-2.5 ${
+        spacious ? "h-full min-h-0" : ""
+      }`}
+    >
       {messages.length > 0 && (
         <div className="flex justify-end">
           <button
@@ -97,22 +103,34 @@ export default function CopilotChat({
       )}
 
       {/* Message History + Empty State Starter Prompts */}
-      <div className="max-h-80 min-h-[180px] space-y-2.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+      <div
+        className={`space-y-3 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/60 ${
+          spacious ? "min-h-0 flex-1 p-4" : "max-h-80 min-h-[180px] p-3"
+        }`}
+      >
         {messages.length === 0 ? (
-          <div className="space-y-2.5 py-2">
-            <p className="text-xs text-slate-500">
+          <div className="space-y-3 py-2">
+            <p className={spacious ? "text-sm text-slate-500" : "text-xs text-slate-500"}>
               {language === "en"
                 ? "Quick questions:"
                 : "Gợi ý tra cứu nhanh:"}
             </p>
-            <div className="flex flex-col gap-1.5">
+            <div
+              className={
+                spacious
+                  ? "grid grid-cols-1 gap-2 sm:grid-cols-3"
+                  : "flex flex-col gap-1.5"
+              }
+            >
               {starterPrompts.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
                   disabled={!merchantId || sending}
                   onClick={() => void sendMessage(prompt)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs text-slate-700 transition-colors hover:border-[#008446] hover:text-[#006837] disabled:opacity-50"
+                  className={`rounded-lg border border-slate-200 bg-white text-left text-slate-700 transition-colors hover:border-[#008446] hover:text-[#006837] disabled:opacity-50 ${
+                    spacious ? "px-3.5 py-2.5 text-xs font-medium" : "px-3 py-2 text-xs"
+                  }`}
                 >
                   {prompt}
                 </button>
@@ -128,12 +146,20 @@ export default function CopilotChat({
             return (
               <div
                 key={m.id}
-                className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${
+                className={`rounded-lg leading-relaxed ${
+                  spacious ? "px-4 py-3 text-[13px]" : "px-3 py-2 text-xs"
+                } ${
                   m.role === "user"
-                    ? "ml-6 bg-[#008446] text-white"
+                    ? spacious
+                      ? "ml-auto max-w-[78%] bg-[#008446] text-white"
+                      : "ml-6 bg-[#008446] text-white"
                     : m.meta?.refused
-                      ? "mr-2 border border-red-200 bg-red-50 text-red-900"
-                      : "mr-2 border border-slate-200 bg-white text-slate-800"
+                      ? spacious
+                        ? "max-w-[85%] border border-red-200 bg-red-50 text-red-900"
+                        : "mr-2 border border-red-200 bg-red-50 text-red-900"
+                      : spacious
+                        ? "max-w-[85%] border border-slate-200 bg-white text-slate-800"
+                        : "mr-2 border border-slate-200 bg-white text-slate-800"
                 }`}
               >
                 {m.role === "assistant" && m.meta?.refused && (
@@ -182,12 +208,16 @@ export default function CopilotChat({
               ? "Ask about orders or payouts..."
               : "Hỏi về đơn hàng, phí, dòng tiền..."
           }
-          className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-[#008446] focus:outline-none"
+          className={`min-w-0 flex-1 rounded-lg border border-slate-300 bg-white text-slate-900 focus:border-[#008446] focus:outline-none ${
+            spacious ? "px-3.5 py-2.5 text-sm" : "px-2.5 py-1.5 text-xs"
+          }`}
         />
         <button
           type="submit"
           disabled={!merchantId || !input.trim() || sending}
-          className="shrink-0 rounded-lg bg-[#008446] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#006837] disabled:cursor-not-allowed disabled:bg-slate-300"
+          className={`shrink-0 rounded-lg bg-[#008446] font-semibold text-white hover:bg-[#006837] disabled:cursor-not-allowed disabled:bg-slate-300 ${
+            spacious ? "px-5 py-2.5 text-sm" : "px-3 py-1.5 text-xs"
+          }`}
         >
           {sending ? "..." : language === "en" ? "Send" : "Gửi"}
         </button>

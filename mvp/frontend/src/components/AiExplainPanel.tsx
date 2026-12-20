@@ -201,9 +201,32 @@ export default function AiExplainPanel({
             </span>
           </div>
 
-          <p className="whitespace-pre-line leading-relaxed text-slate-800">
-            {explainRes.explanation}
-          </p>
+          <div className="space-y-1.5 leading-relaxed text-slate-800">
+            {explainRes.explanation
+              .split("\n")
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line, idx) => {
+                const colonIdx = line.indexOf(":");
+                const hasLabel =
+                  (line.startsWith("•") || line.startsWith("-")) &&
+                  colonIdx > 1 &&
+                  colonIdx < 45;
+                if (!hasLabel) {
+                  return <p key={idx}>{line}</p>;
+                }
+                const prefix = line.slice(0, colonIdx + 1);
+                const rest = line.slice(colonIdx + 1).trim();
+                return (
+                  <p key={idx}>
+                    <strong className="font-semibold text-slate-900">
+                      {prefix}
+                    </strong>{" "}
+                    {rest}
+                  </p>
+                );
+              })}
+          </div>
 
           {explainRes.citations.length > 0 && (
             <div className="border-t border-slate-200 pt-2">

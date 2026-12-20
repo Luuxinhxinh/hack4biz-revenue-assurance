@@ -217,6 +217,7 @@ export default function ChannelAdvisorView({
                 <th className="py-2 pr-3 text-right">Doanh thu</th>
                 <th className="py-2 pr-3 text-right">Tỷ lệ khớp</th>
                 <th className="py-2 pr-3 text-right">Phí thực tế</th>
+                <th className="py-2 pr-3 text-right">Về tiền</th>
                 <th className="py-2 pr-3 text-right">Chênh lệch</th>
                 <th className="py-2 text-right">Đề xuất</th>
               </tr>
@@ -255,6 +256,9 @@ export default function ChannelAdvisorView({
                     </td>
                     <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
                       {m.effective_fee_pct}%
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums text-slate-600">
+                      {m.avg_settlement_speed_bd} ngày
                     </td>
                     <td
                       className={`py-2.5 pr-3 text-right font-semibold tabular-nums ${

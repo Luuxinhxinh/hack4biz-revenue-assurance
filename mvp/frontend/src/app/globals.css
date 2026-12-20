@@ -2,15 +2,18 @@
 
 :root {
   --vp-emerald: #008446;
-  --vp-emerald-dark: #006837;
+  --vp-emerald-bright: #00b74f;
+  --vp-emerald-dark: #004a27;
   --vp-emerald-soft: #e6f4ec;
-  --vp-slate-bg: #f8fafc;
+  --vp-red: #e30613;
+  --vp-slate-bg: #f4f7f5;
   --vp-border: #e2e8f0;
 }
 
 @theme inline {
   --color-vp-emerald: #008446;
-  --color-vp-emerald-dark: #006837;
+  --color-vp-emerald-bright: #00b74f;
+  --color-vp-emerald-dark: #004a27;
   --color-vp-emerald-soft: #e6f4ec;
 }
 
@@ -24,7 +27,6 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Thanh cuộn tinh gọn (theo chuẩn ui-ux) */
 * {
   --scrollbar-thumb: rgba(148, 163, 184, 0.45);
 }

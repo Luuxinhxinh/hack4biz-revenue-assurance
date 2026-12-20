@@ -100,8 +100,8 @@ export default function VpbankComparisonCard({
       <p className="text-[11px] text-slate-400">
         {compact
           ? language === "en"
-            ? "* Fees and settlement SLAs follow VPBank's official published tariff upon registration."
-            : "* Biểu phí và thời gian quyết toán áp dụng theo biểu phí công bố chính thức của VPBank khi đăng ký."
+            ? "* Illustrative comparison — fees & SLAs follow VPBank's official published tariff (sandbox rates are never reused)."
+            : "* Giả định minh họa — biểu phí & SLA xác nhận theo biểu phí công bố chính thức của VPBank khi đăng ký (không dùng phí giả lập)."
           : pricingPolicyNote}
       </p>
     </section>

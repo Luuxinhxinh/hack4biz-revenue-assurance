@@ -68,6 +68,7 @@ export interface TriageQueueProps {
   onToggleOnlyExceptions: (next: boolean) => void;
   onSelectOrder: (orderId: string, merchantIdHint?: string) => void;
   compact?: boolean;
+  hideDemoBar?: boolean;
 }
 
 export default function TriageQueue({
@@ -76,6 +77,7 @@ export default function TriageQueue({
   onToggleOnlyExceptions,
   onSelectOrder,
   compact = false,
+  hideDemoBar = false,
 }: TriageQueueProps) {
   const [showAllRows, setShowAllRows] = useState(!compact);
 
@@ -135,24 +137,26 @@ export default function TriageQueue({
         </div>
       </div>
 
-      {/* Subtle 1-line sample shortcuts */}
-      <div className="mb-4 flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-3 text-[11px]">
-        <span className="mr-1 text-slate-400">Mẫu nhanh:</span>
-        {QUICK_JUMP_DEMOS.map((item) => (
-          <button
-            key={item.orderId}
-            type="button"
-            onClick={() =>
-              onSelectOrder.length >= 2
-                ? onSelectOrder(item.orderId, item.merchantId)
-                : onSelectOrder(item.orderId)
-            }
-            className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-medium text-slate-600 transition-colors hover:border-[#008446] hover:bg-[#e6f4ec] hover:text-[#006837]"
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      {/* Subtle 1-line sample shortcuts (hidden when embedded in single-merchant portal) */}
+      {!hideDemoBar && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-3 text-[11px]">
+          <span className="mr-1 text-slate-400">Mẫu nhanh:</span>
+          {QUICK_JUMP_DEMOS.map((item) => (
+            <button
+              key={item.orderId}
+              type="button"
+              onClick={() =>
+                onSelectOrder.length >= 2
+                  ? onSelectOrder(item.orderId, item.merchantId)
+                  : onSelectOrder(item.orderId)
+              }
+              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-medium text-slate-600 transition-colors hover:border-[#008446] hover:bg-[#e6f4ec] hover:text-[#006837]"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {sortedOrders.length === 0 ? (
         <p className="py-10 text-center text-sm text-slate-500">

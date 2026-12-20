@@ -163,9 +163,14 @@ export default function OverviewDashboard({
       {/* KPI Grid */}
       <section aria-label="Chỉ số tổng quan đối soát">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-slate-900">
-            Tổng quan dòng tiền
-          </h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-base font-semibold text-slate-900">
+              Tổng quan dòng tiền
+            </h2>
+            <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+              Toàn kỳ: 01/09/2026 – 02/12/2026
+            </span>
+          </div>
           {compact && (
             <button
               type="button"
@@ -240,7 +245,8 @@ export default function OverviewDashboard({
             Thời gian tồn đọng khoản lệch
           </h3>
           <span className="text-xs text-slate-500 tabular-nums">
-            Tổng: {formatVnd(ageing["0_7d"] + ageing["8_30d"] + ageing.over_30d)}
+            Tính đến 02/12/2026 · Tổng:{" "}
+            {formatVnd(ageing["0_7d"] + ageing["8_30d"] + ageing.over_30d)}
           </span>
         </div>
         {(() => {
