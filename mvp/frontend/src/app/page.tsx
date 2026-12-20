@@ -2,18 +2,21 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  createDemoSession,
   getNonSales,
   getOrderDetail,
   getOverview,
   listApprovals,
   listAuditLogs,
-  listMerchants,
+  listDemoMerchants,
   listOrders,
+  setSessionToken,
 } from "@/lib/api";
 import type {
   AiLanguage,
   ApprovalProposal,
   AuditLogEntry,
+  DemoMerchantCatalogItem,
   Merchant,
   MerchantOverview,
   NonSalesResponse,
@@ -39,6 +42,30 @@ import RichTextNoteComposer, {
   type SavedShopNote,
 } from "@/components/RichTextNoteComposer";
 
+type PeriodId =
+  | "all"
+  | "2026-09"
+  | "2026-10"
+  | "2026-11"
+  | "2026-12"
+  | "Q3-2026"
+  | "Q4-2026";
+
+const PERIOD_OPTIONS: {
+  id: PeriodId;
+  label: string;
+  startDate?: string;
+  endDate?: string;
+}[] = [
+  { id: "all", label: "Toàn kỳ (09–12/2026)" },
+  { id: "2026-09", label: "Tháng 09/2026", startDate: "2026-09-01", endDate: "2026-09-30" },
+  { id: "2026-10", label: "Tháng 10/2026", startDate: "2026-10-01", endDate: "2026-10-31" },
+  { id: "2026-11", label: "Tháng 11/2026", startDate: "2026-11-01", endDate: "2026-11-30" },
+  { id: "2026-12", label: "Tháng 12/2026", startDate: "2026-12-01", endDate: "2026-12-31" },
+  { id: "Q3-2026", label: "Quý 3/2026", startDate: "2026-09-01", endDate: "2026-09-30" },
+  { id: "Q4-2026", label: "Quý 4/2026", startDate: "2026-10-01", endDate: "2026-12-31" },
+];
+
 function getInitials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return "HK";
@@ -46,12 +73,16 @@ function getInitials(name: string): string {
   return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
 }
 
+const PRIORITY_MERCHANT_IDS = ["MCH-034", "MCH-018", "MCH-011"];
+
 export default function HomePage() {
-  const [merchants, setMerchants] = useState<Merchant[]>([]);
+  const [merchants, setMerchants] = useState<DemoMerchantCatalogItem[]>([]);
   const [merchantId, setMerchantId] = useState<string>("");
+  const [sessionReady, setSessionReady] = useState<boolean>(false);
 
   const [activeMenu, setActiveMenu] = useState<VpMenuId>("shop");
   const [centerTab, setCenterTab] = useState<ShopSubTabId>("overview");
+  const [periodId, setPeriodId] = useState<PeriodId>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   const [overview, setOverview] = useState<MerchantOverview | null>(null);
@@ -64,8 +95,8 @@ export default function HomePage() {
   const [selectedOrder, setSelectedOrder] = useState<OrderFinding | null>(null);
   const [approvalOrder, setApprovalOrder] = useState<OrderFinding | null>(null);
 
-  const [privacyMode, setPrivacyMode] = useState<boolean>(true);
   const [aiLanguage, setAiLanguage] = useState<AiLanguage>("vi");
+  const privacyMode = true;
   const [sidebarMode, setSidebarMode] = useState<"copilot" | "explain">(
     "copilot"
   );
@@ -79,67 +110,116 @@ export default function HomePage() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loginDemoMerchant = useCallback(
+    async (catalog: DemoMerchantCatalogItem[], targetId: string) => {
+      const target =
+        catalog.find((m) => m.merchant_id === targetId) ?? catalog[0];
+      if (!target) return;
+      const name = target.trade_name || target.merchant_id;
+      const session = await createDemoSession({
+        merchant_id: target.merchant_id,
+        role: "owner",
+        display_name: `Chủ shop ${name}`,
+      });
+      setSessionToken(session.token);
+      setSessionReady(true);
+      setMerchantId(target.merchant_id);
+    },
+    []
+  );
+
   useEffect(() => {
-    listMerchants()
-      .then((res) => {
-        setMerchants(res.merchants);
-        if (res.merchants.length > 0) {
+    let active = true;
+    listDemoMerchants()
+      .then(async (res) => {
+        if (!active) return;
+        const sorted = [...res.merchants].sort((a, b) => {
+          const ia = PRIORITY_MERCHANT_IDS.indexOf(a.merchant_id);
+          const ib = PRIORITY_MERCHANT_IDS.indexOf(b.merchant_id);
+          if (ia !== -1 && ib !== -1) return ia - ib;
+          if (ia !== -1) return -1;
+          if (ib !== -1) return 1;
+          return a.merchant_id.localeCompare(b.merchant_id);
+        });
+        setMerchants(sorted);
+        if (sorted.length > 0) {
           const defaultHk =
-            res.merchants.find((m) => m.merchant_id === "MCH-015") ??
-            res.merchants[0];
-          setMerchantId(defaultHk.merchant_id);
+            sorted.find((m) => m.merchant_id === "MCH-034") ?? sorted[0];
+          await loginDemoMerchant(sorted, defaultHk.merchant_id);
         }
       })
       .catch((err: unknown) => {
+        if (!active) return;
         setError(
           err instanceof Error
             ? err.message
-            : "Không thể tải thông tin cửa hàng"
+            : "Không thể đăng nhập phiên demo cửa hàng"
         );
       });
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [loginDemoMerchant]);
 
   const currentMerchant = useMemo(
-    () => merchants.find((m) => m.merchant_id === merchantId) ?? null,
+    () =>
+      (merchants.find((m) => m.merchant_id === merchantId) as
+        | Merchant
+        | undefined) ?? null,
     [merchants, merchantId]
   );
 
   const shopName =
     (currentMerchant?.trade_name as string | undefined) ||
     (currentMerchant?.legal_name as string | undefined) ||
-    "Hộ kinh doanh Thịnh Vượng";
+    "Tã Và Gấu";
 
-  const refreshMerchantData = useCallback(async (mid: string, excOnly: boolean) => {
-    if (!mid) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [ov, ns, ord, apr, aud] = await Promise.all([
-        getOverview(mid),
-        getNonSales(mid),
-        listOrders(mid, excOnly),
-        listApprovals(mid),
-        listAuditLogs(mid),
-      ]);
-      setOverview(ov);
-      setNonSales(ns);
-      setOrders(ord.orders);
-      setApprovals(apr.proposals);
-      setAuditLogs(aud.audit_logs);
-    } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : "Không thể tải dữ liệu đối soát"
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const activePeriod = useMemo(
+    () => PERIOD_OPTIONS.find((p) => p.id === periodId) ?? PERIOD_OPTIONS[0],
+    [periodId]
+  );
+
+  const refreshMerchantData = useCallback(
+    async (
+      mid: string,
+      excOnly: boolean,
+      period?: { startDate?: string; endDate?: string }
+    ) => {
+      if (!mid) return;
+      setLoading(true);
+      setError(null);
+      try {
+        const [ov, ns, ord, apr, aud] = await Promise.all([
+          getOverview(mid, period),
+          getNonSales(mid, period),
+          listOrders(mid, excOnly, period),
+          listApprovals(mid),
+          listAuditLogs(mid),
+        ]);
+        setOverview(ov);
+        setNonSales(ns);
+        setOrders(ord.orders);
+        setApprovals(apr.proposals);
+        setAuditLogs(aud.audit_logs);
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error ? err.message : "Không thể tải dữ liệu đối soát"
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    if (merchantId) {
-      void refreshMerchantData(merchantId, onlyExceptions);
+    if (sessionReady && merchantId) {
+      void refreshMerchantData(merchantId, onlyExceptions, {
+        startDate: activePeriod.startDate,
+        endDate: activePeriod.endDate,
+      });
     }
-  }, [merchantId, onlyExceptions, refreshMerchantData]);
+  }, [sessionReady, merchantId, onlyExceptions, activePeriod, refreshMerchantData]);
 
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -158,15 +238,18 @@ export default function HomePage() {
       const targetMerchant = merchantIdHint || merchantId;
       if (!targetMerchant) return;
       setError(null);
-      if (merchantIdHint && merchantIdHint !== merchantId) {
-        setMerchantId(merchantIdHint);
-        setApprovalOrder(null);
-        setSavedNotes([]);
-      }
       setActiveMenu("shop");
       setCenterTab("triage");
       try {
+        if (merchantIdHint && merchantIdHint !== merchantId) {
+          await loginDemoMerchant(merchants, merchantIdHint);
+          setApprovalOrder(null);
+          setSavedNotes([]);
+        }
         const detail = await getOrderDetail(targetMerchant, orderId);
+        if (!detail.is_exception) {
+          setOnlyExceptions(false);
+        }
         setSelectedOrder(detail);
       } catch (err: unknown) {
         setError(
@@ -174,15 +257,23 @@ export default function HomePage() {
         );
       }
     },
-    [merchantId]
+    [merchantId, merchants, loginDemoMerchant]
   );
 
-  const handleMerchantChange = (nextId: string) => {
+  const handleMerchantChange = async (nextId: string) => {
     setError(null);
-    setMerchantId(nextId);
     setSelectedOrder(null);
     setApprovalOrder(null);
     setSavedNotes([]);
+    try {
+      await loginDemoMerchant(merchants, nextId);
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Không thể chuyển phiên đăng nhập demo"
+      );
+    }
   };
 
   const handleVpMenuClick = (menuId: VpMenuId) => {
@@ -545,6 +636,28 @@ export default function HomePage() {
                     </button>
                   );
                 })}
+
+                <div className="ml-auto flex items-center gap-2 pb-1.5 pl-3">
+                  <label
+                    htmlFor="period-select"
+                    className="hidden text-[11px] font-medium text-[#6f7a7f] sm:inline"
+                  >
+                    Kỳ đối soát:
+                  </label>
+                  <select
+                    id="period-select"
+                    aria-label="Chọn kỳ đối soát theo tháng hoặc quý"
+                    value={periodId}
+                    onChange={(e) => setPeriodId(e.target.value as PeriodId)}
+                    className="rounded border border-[#d6deda] bg-white px-2.5 py-1 text-xs font-medium text-[#253038] focus:border-[#008446] focus:outline-none"
+                  >
+                    {PERIOD_OPTIONS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="p-5 pb-28 sm:p-7 sm:pb-32">
@@ -700,7 +813,7 @@ export default function HomePage() {
           <div className="w-80 rounded-[6px] border border-[#dce2df] bg-white p-4 shadow-xl">
             <div className="mb-3 flex items-center justify-between border-b border-[#e9edeb] pb-2">
               <span className="text-xs font-bold text-[#253038]">
-                Công cụ Giả lập Demo (BGK)
+                Đăng nhập shop khác (demo)
               </span>
               <button
                 type="button"
@@ -717,17 +830,19 @@ export default function HomePage() {
                   htmlFor="demo-merchant-select"
                   className="mb-1 block font-medium text-[#59666c]"
                 >
-                  Đổi cửa hàng đăng nhập:
+                  Chọn shop đăng nhập (demo):
                 </label>
                 <select
                   id="demo-merchant-select"
                   value={merchantId}
-                  onChange={(e) => handleMerchantChange(e.target.value)}
+                  onChange={(e) => {
+                    void handleMerchantChange(e.target.value);
+                  }}
                   className="w-full rounded border border-[#cbd5d3] bg-white px-2.5 py-1.5 text-xs font-medium text-[#253038] focus:border-[#008446] focus:outline-none"
                 >
                   {merchants.map((m) => (
                     <option key={m.merchant_id} value={m.merchant_id}>
-                      {m.merchant_id} · {(m.trade_name as string) || "Cửa hàng"}{" "}
+                      {m.merchant_id} · {m.trade_name || "Cửa hàng"}{" "}
                       ({m.business_type === "household" ? "HKD" : "DN"})
                     </option>
                   ))}
@@ -759,18 +874,10 @@ export default function HomePage() {
               </div>
 
               <div className="flex items-center justify-between border-t border-[#e9edeb] pt-2">
-                <span className="text-[#59666c]">Che PII (Luật 91/2025):</span>
-                <button
-                  type="button"
-                  onClick={() => setPrivacyMode((v) => !v)}
-                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                    privacyMode
-                      ? "bg-[#e6f4ec] text-[#008446]"
-                      : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {privacyMode ? "Đang bật" : "Tắt nhãn"}
-                </button>
+                <span className="text-[#59666c]">Bảo mật (Luật 91/2025):</span>
+                <span className="rounded bg-[#e6f4ec] px-2 py-0.5 text-[11px] font-semibold text-[#008446]">
+                  Đã che dữ liệu người mua
+                </span>
               </div>
             </div>
           </div>
@@ -782,7 +889,7 @@ export default function HomePage() {
               className="flex items-center gap-2 rounded-full border border-[#004a27] bg-[#004a27]/90 px-3 py-1.5 text-xs font-medium text-white shadow-md hover:bg-[#006837]"
             >
               <span className="h-2 w-2 rounded-full bg-[#00b74f]" />
-              <span>Demo BGK: Đổi quán / 4 ca</span>
+              <span>Đăng nhập shop khác (demo)</span>
             </button>
 
             {!composerOpen && (
@@ -802,6 +909,7 @@ export default function HomePage() {
       {/* Forensic Drawer & L1/L2 Human Approval Modal */}
       <ForensicDrawer
         order={selectedOrder}
+        language={aiLanguage}
         onClose={() => setSelectedOrder(null)}
         onCreateProposal={(order) => {
           setApprovalOrder(order);

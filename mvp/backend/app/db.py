@@ -129,6 +129,23 @@ def init_state_db(db_path: Path | None = None) -> sqlite3.Connection:
             details_json TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS agent_drafts (
+            draft_id TEXT PRIMARY KEY,
+            merchant_id TEXT NOT NULL,
+            order_id TEXT NOT NULL,
+            items_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS recheck_schedules (
+            schedule_id TEXT PRIMARY KEY,
+            merchant_id TEXT NOT NULL,
+            order_id TEXT NOT NULL,
+            recheck_date TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
     """)
     con.commit()
     return con

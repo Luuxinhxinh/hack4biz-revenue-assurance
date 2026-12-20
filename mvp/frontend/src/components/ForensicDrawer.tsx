@@ -1,6 +1,7 @@
 "use client";
 
-import type { OrderFinding } from "@/lib/types";
+import type { AiLanguage, OrderFinding } from "@/lib/types";
+import AgentTracePanel from "./AgentTracePanel";
 
 const vndFormatter = new Intl.NumberFormat("vi-VN");
 
@@ -125,12 +126,14 @@ function buildSellerSummary(order: OrderFinding): {
 
 export interface ForensicDrawerProps {
   order: OrderFinding | null;
+  language?: AiLanguage;
   onClose: () => void;
   onCreateProposal: (order: OrderFinding) => void;
 }
 
 export default function ForensicDrawer({
   order,
+  language = "vi",
   onClose,
   onCreateProposal,
 }: ForensicDrawerProps) {
@@ -287,6 +290,14 @@ export default function ForensicDrawer({
               )}
             </div>
           </div>
+
+          {/* R4: Independent Agent Investigation Panel */}
+          <AgentTracePanel
+            merchantId={order.merchant_id}
+            orderId={order.order_id}
+            language={language}
+            disabled={order.root_cause_code === "NONE"}
+          />
 
           {/* Clean Financial Breakdown (Hide 0đ noise rows!) */}
           <div>

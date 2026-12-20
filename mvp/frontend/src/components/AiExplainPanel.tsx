@@ -8,6 +8,7 @@ import type {
   OrderExplainResponse,
   OrderFinding,
 } from "@/lib/types";
+import FormattedAiText from "./FormattedAiText";
 
 export interface AiExplainPanelProps {
   merchantId: string;
@@ -34,26 +35,40 @@ export default function AiExplainPanel({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
+  const selectableOrders = useMemo(() => {
+    if (
+      selectedOrder &&
+      selectedOrder.merchant_id === merchantId &&
+      !orders.some((o) => o.order_id === selectedOrder.order_id)
+    ) {
+      return [selectedOrder, ...orders];
+    }
+    return orders;
+  }, [orders, selectedOrder, merchantId]);
+
   // Sync active order ID with selectedOrder or first merchant order
   useEffect(() => {
     if (selectedOrder && selectedOrder.merchant_id === merchantId) {
       setTargetOrderId(selectedOrder.order_id);
-    } else if (orders.length > 0 && !orders.some((o) => o.order_id === targetOrderId)) {
-      setTargetOrderId(orders[0].order_id);
-    } else if (orders.length === 0) {
+    } else if (
+      selectableOrders.length > 0 &&
+      !selectableOrders.some((o) => o.order_id === targetOrderId)
+    ) {
+      setTargetOrderId(selectableOrders[0].order_id);
+    } else if (selectableOrders.length === 0) {
       setTargetOrderId("");
     }
     setExplainRes(null);
     setDraftRes(null);
     setError(null);
-  }, [merchantId, selectedOrder, orders, targetOrderId]);
+  }, [merchantId, selectedOrder, selectableOrders, targetOrderId]);
 
   const activeOrder = useMemo(() => {
     if (selectedOrder && selectedOrder.order_id === targetOrderId) {
       return selectedOrder;
     }
-    return orders.find((o) => o.order_id === targetOrderId) ?? null;
-  }, [selectedOrder, orders, targetOrderId]);
+    return selectableOrders.find((o) => o.order_id === targetOrderId) ?? null;
+  }, [selectedOrder, selectableOrders, targetOrderId]);
 
   const isNonActionable =
     activeOrder !== null &&
@@ -131,10 +146,10 @@ export default function AiExplainPanel({
           }}
           className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-[#008446] focus:outline-none"
         >
-          {orders.length === 0 ? (
+          {selectableOrders.length === 0 ? (
             <option value="">Chưa có đơn hàng</option>
           ) : (
-            orders.slice(0, 40).map((o) => (
+            selectableOrders.slice(0, 40).map((o) => (
               <option key={o.order_id} value={o.order_id}>
                 {o.order_id} · {o.root_cause_code} ({o.priority_tier})
               </option>
@@ -201,32 +216,7 @@ export default function AiExplainPanel({
             </span>
           </div>
 
-          <div className="space-y-1.5 leading-relaxed text-slate-800">
-            {explainRes.explanation
-              .split("\n")
-              .map((line) => line.trim())
-              .filter(Boolean)
-              .map((line, idx) => {
-                const colonIdx = line.indexOf(":");
-                const hasLabel =
-                  (line.startsWith("•") || line.startsWith("-")) &&
-                  colonIdx > 1 &&
-                  colonIdx < 45;
-                if (!hasLabel) {
-                  return <p key={idx}>{line}</p>;
-                }
-                const prefix = line.slice(0, colonIdx + 1);
-                const rest = line.slice(colonIdx + 1).trim();
-                return (
-                  <p key={idx}>
-                    <strong className="font-semibold text-slate-900">
-                      {prefix}
-                    </strong>{" "}
-                    {rest}
-                  </p>
-                );
-              })}
-          </div>
+          <FormattedAiText text={explainRes.explanation} />
 
           {explainRes.citations.length > 0 && (
             <div className="border-t border-slate-200 pt-2">

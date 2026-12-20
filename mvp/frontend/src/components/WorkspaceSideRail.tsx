@@ -49,7 +49,7 @@ export default function WorkspaceSideRail({
             >
               &#8964;
             </span>
-            <span>Trợ lý AI</span>
+            <span>Ngọc xinh iu</span>
           </button>
           <span className="rounded-full bg-[#e6f4ec] px-2 py-0.5 text-[10px] font-semibold text-[#006837]">
             Ẩn PII

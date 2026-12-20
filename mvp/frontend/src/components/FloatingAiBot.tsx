@@ -32,40 +32,42 @@ export default function FloatingAiBot({
 }: FloatingAiBotProps) {
   const [expanded, setExpanded] = useState(false);
 
-  if (!isOpen) {
-    return (
-      <button
-        type="button"
-        onClick={() => onOpenChange(true)}
-        aria-label="Mở Trợ lý AI"
-        className="fixed bottom-5 right-5 z-40 flex items-center gap-2.5 rounded-full bg-gradient-to-r from-[#006837] to-[#008446] px-4 py-3 text-sm font-semibold text-white shadow-[0_14px_34px_-10px_rgba(0,104,55,0.65)] transition-transform hover:-translate-y-0.5 hover:from-[#005a2f] hover:to-[#006837]"
-      >
-        <span className="relative flex h-3 w-3">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00e676] opacity-75" />
-          <span className="relative inline-flex h-3 w-3 rounded-full bg-[#00b74f]" />
-        </span>
-        <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5">
-          <path
-            d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3V6Z"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <span>Trợ lý AI</span>
-      </button>
-    );
-  }
-
   return (
-    <section
-      aria-label="Cửa sổ Trợ lý AI"
-      className={`fixed bottom-5 right-5 z-40 flex flex-col overflow-hidden rounded-2xl border border-[#dce2df] bg-white shadow-[0_24px_60px_-15px_rgba(16,42,32,0.38)] transition-all ${
-        expanded
-          ? "h-[min(640px,calc(100vh-88px))] w-[min(680px,calc(100vw-32px))]"
-          : "h-[min(560px,calc(100vh-88px))] w-[min(450px,calc(100vw-32px))]"
-      }`}
-    >
+    <>
+      {!isOpen && (
+        <button
+          type="button"
+          onClick={() => onOpenChange(true)}
+          aria-label="Mở Trợ lý AI"
+          className="fixed bottom-5 right-5 z-40 flex items-center gap-2.5 rounded-full bg-gradient-to-r from-[#006837] to-[#008446] px-4 py-3 text-sm font-semibold text-white shadow-[0_14px_34px_-10px_rgba(0,104,55,0.65)] transition-transform hover:-translate-y-0.5 hover:from-[#005a2f] hover:to-[#006837]"
+        >
+          <span className="relative flex h-3 w-3">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00e676] opacity-75" />
+            <span className="relative inline-flex h-3 w-3 rounded-full bg-[#00b74f]" />
+          </span>
+          <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5">
+            <path
+              d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3V6Z"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>Ngọc xinh iu</span>
+        </button>
+      )}
+
+      <section
+        aria-label="Cửa sổ Trợ lý AI"
+        aria-hidden={!isOpen}
+        className={`fixed bottom-4 right-4 z-40 flex flex-col overflow-hidden rounded-2xl border border-[#dce2df] bg-white shadow-[0_24px_60px_-15px_rgba(16,42,32,0.38)] transition-all ${
+          !isOpen ? "hidden" : ""
+        } ${
+          expanded
+            ? "h-[min(740px,calc(100vh-32px))] w-[min(760px,calc(100vw-32px))]"
+            : "h-[min(650px,calc(100vh-40px))] w-[min(540px,calc(100vw-32px))]"
+        }`}
+      >
       {/* Bot Header */}
       <header className="flex shrink-0 items-center justify-between bg-gradient-to-r from-[#004a27] via-[#006837] to-[#008446] px-4 py-3 text-white">
         <div className="flex items-center gap-2.5">
@@ -81,7 +83,7 @@ export default function FloatingAiBot({
           </span>
           <div>
             <h2 className="text-sm font-bold leading-tight">
-              Trợ lý Shop Thịnh Vượng
+              Ngọc xinh iu
             </h2>
             <p className="text-[11px] text-emerald-100/85">
               {shopName} · Đã ẩn PII
@@ -162,20 +164,25 @@ export default function FloatingAiBot({
         </div>
       </div>
 
-      {/* Body */}
+      {/* Body (keep both panels mounted to preserve history) */}
       <div
         className={`flex min-h-0 flex-1 flex-col p-4 ${
           mode === "explain" ? "overflow-y-auto" : "overflow-hidden"
         }`}
       >
-        {mode === "copilot" ? (
+        <div
+          className={
+            mode === "copilot" ? "flex min-h-0 flex-1 flex-col" : "hidden"
+          }
+        >
           <CopilotChat
             merchantId={merchantId}
             language={language}
             privacyMode={privacyMode}
             spacious={true}
           />
-        ) : (
+        </div>
+        <div className={mode === "explain" ? "block" : "hidden"}>
           <AiExplainPanel
             merchantId={merchantId}
             orders={orders}
@@ -183,8 +190,9 @@ export default function FloatingAiBot({
             language={language}
             privacyMode={privacyMode}
           />
-        )}
+        </div>
       </div>
     </section>
+    </>
   );
 }

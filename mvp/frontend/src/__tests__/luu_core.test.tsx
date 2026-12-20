@@ -256,7 +256,7 @@ describe("Slice 2: TriageQueue", () => {
       { label: /ORD-00047 \(COD J&T\)/i, id: "ORD-00047" },
       { label: /ORD-00373 \(Trừ 2 lần P0\)/i, id: "ORD-00373" },
       { label: /ORD-02186 \(Đang chờ\)/i, id: "ORD-02186" },
-      { label: /ORD-00219 \(Gắn nhầm mã HKD\)/i, id: "ORD-00219" },
+      { label: /ORD-01801 \(Huỷ chưa hoàn P0\)/i, id: "ORD-01801" },
     ];
     for (const q of quickBtns) {
       const btn = screen.getByRole("button", { name: q.label });

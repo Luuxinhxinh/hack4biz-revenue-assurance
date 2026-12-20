@@ -9,6 +9,7 @@ import type {
   MerchantChannelsResponse,
 } from "@/lib/types";
 import VpbankComparisonCard from "./VpbankComparisonCard";
+import FormattedAiText from "./FormattedAiText";
 
 const vndFormatter = new Intl.NumberFormat("vi-VN");
 
@@ -18,6 +19,7 @@ function formatVnd(value: number): string {
 
 const ACTION_BADGE_MAP: Record<ChannelAction, string> = {
   KEEP: "bg-[#e6f4ec] text-[#006837] border-emerald-200",
+  MONITOR: "bg-slate-100 text-slate-700 border-slate-200",
   CHANGE_PROVIDER: "bg-amber-50 text-amber-800 border-amber-200",
   DROP: "bg-red-50 text-red-700 border-red-200",
   ADD: "bg-sky-50 text-sky-700 border-sky-200",
@@ -28,6 +30,8 @@ function actionLabel(action: ChannelAction, language: AiLanguage): string {
     switch (action) {
       case "KEEP":
         return "Keep";
+      case "MONITOR":
+        return "Monitor";
       case "CHANGE_PROVIDER":
         return "Switch";
       case "DROP":
@@ -39,6 +43,8 @@ function actionLabel(action: ChannelAction, language: AiLanguage): string {
   switch (action) {
     case "KEEP":
       return "Giữ kênh";
+    case "MONITOR":
+      return "Theo dõi";
     case "CHANGE_PROVIDER":
       return "Đổi đối tác";
     case "DROP":
@@ -144,6 +150,20 @@ export default function ChannelAdvisorView({
 
   return (
     <div className="space-y-5">
+      {/* R12: Single decisive headline per merchant */}
+      {report.headline && (
+        <section className="rounded-xl border border-emerald-200 bg-[#e6f4ec]/50 px-5 py-4">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-[#006837]">
+            {language === "en"
+              ? "Primary Channel Recommendation"
+              : "Kết luận khuyến nghị chính cho cửa hàng"}
+          </p>
+          <p className="mt-1 text-sm font-semibold text-slate-900">
+            {report.headline.text}
+          </p>
+        </section>
+      )}
+
       {/* Unified Channel Table + Action Badges */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -203,8 +223,8 @@ export default function ChannelAdvisorView({
         </div>
 
         {showAiBox && report.ai_summary && (
-          <div className="mb-4 rounded-lg border border-emerald-100 bg-emerald-50/50 px-3.5 py-2.5 text-xs leading-relaxed text-slate-800">
-            {cleanAiSummary(report.ai_summary)}
+          <div className="mb-4 max-h-64 overflow-y-auto rounded-lg border border-emerald-200 bg-emerald-50/40 px-4 py-3 text-xs text-slate-800">
+            <FormattedAiText text={cleanAiSummary(report.ai_summary)} />
           </div>
         )}
 

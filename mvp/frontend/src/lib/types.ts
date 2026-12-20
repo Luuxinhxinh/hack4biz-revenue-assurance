@@ -28,6 +28,9 @@ export interface OverviewSummary {
   total_orders: number;
   clean_or_transit_orders: number;
   exception_orders: number;
+  in_transit_orders?: number;
+  in_transit_vnd?: number;
+  next_recheck_date?: string | null;
   match_rate_pct: number;
   total_gmv_vnd: number;
   total_customer_payable_vnd: number;
@@ -57,6 +60,10 @@ export interface ChannelBreakdown {
   open_exposure_vnd: number;
   match_rate_pct: number;
   effective_fee_pct: number;
+  received_vnd?: number;
+  in_transit_vnd?: number;
+  avg_settlement_speed_bd?: number;
+  ageing_vnd?: AgeingBuckets;
 }
 
 export interface MerchantOverview {
@@ -281,7 +288,26 @@ export interface AuditListResponse {
 // ---------------------------------------------------------------------------
 
 export type AiLanguage = "vi" | "en";
-export type ChannelAction = "KEEP" | "CHANGE_PROVIDER" | "ADD" | "DROP";
+export type ChannelAction = "KEEP" | "CHANGE_PROVIDER" | "ADD" | "DROP" | "MONITOR";
+
+export interface ChannelHeadline {
+  primary_action: string;
+  text: string;
+}
+
+export interface RankedChannelOption {
+  rank: number;
+  channel_code: string;
+  provider_code: string;
+  method_code: string;
+  orders: number;
+  eligible: boolean;
+  effective_fee_pct: number;
+  avg_settlement_speed_bd: number;
+  error_rate_pct: number;
+  at_risk_vnd: number;
+  total_score: number;
+}
 
 export interface ChannelMetric {
   channel_code: string;
@@ -324,6 +350,12 @@ export interface VpbankAlternative {
   illustrative_sla_note: string;
   comparison_with_top_choice: string;
   what_makes_vpbank_better: string;
+  top_non_vpbank_choice?: string;
+  top_choice_fee_pct?: number;
+  top_choice_sla_bd?: number;
+  vpbank_fee_pct?: number | null;
+  vpbank_sla_bd?: number | null;
+  breakeven_text?: string;
 }
 
 export interface MerchantChannelsResponse {
@@ -333,12 +365,83 @@ export interface MerchantChannelsResponse {
   size_band: string | null;
   current_bank: string | null;
   language: AiLanguage;
+  headline?: ChannelHeadline;
+  ranked_options?: RankedChannelOption[];
   channel_metrics: ChannelMetric[];
   recommendations: ChannelRecommendation[];
   vpbank_alternatives: VpbankAlternative[];
   pricing_policy_note: string;
   ai_summary: string;
   llm_mode_used: string;
+}
+
+export interface SessionInfo {
+  token: string;
+  merchant_id: string | null;
+  role: "owner" | "approver" | "rm";
+  display_name: string;
+  expires_at: number;
+}
+
+export interface DemoMerchantCatalogItem {
+  merchant_id: string;
+  trade_name: string;
+  business_type: string;
+  size_band: string;
+}
+
+export interface AgentTraceStep {
+  step: number;
+  tool: string;
+  args: Record<string, unknown>;
+  result_digest: string;
+  ms: number;
+}
+
+export interface AgentHypothesis {
+  code: string;
+  verdict: "confirmed" | "rejected";
+  reason: string;
+  evidence: string[];
+}
+
+export interface VerifierCheck {
+  rule: string;
+  code: string;
+  passed: boolean;
+  detail?: string;
+}
+
+export interface OrderInvestigateResponse {
+  status: string;
+  merchant_id: string;
+  order_id: string;
+  root_cause_code: string | null;
+  exposure_vnd: number | null;
+  hypotheses: AgentHypothesis[];
+  evidence: string[];
+  explanation_vi: string;
+  proposed_actions: { type: string; target?: string; text: string }[];
+  owner_role: string | null;
+  mode: "live" | "scripted";
+  model: string;
+  approval_tier?: ApprovalTier;
+  requires_dual_approval?: boolean;
+  verifier: {
+    passed: boolean;
+    checks: VerifierCheck[];
+    failed_rules: string[];
+    retries: number;
+  };
+  trace: AgentTraceStep[];
+}
+
+export interface RuleParam {
+  key: string;
+  value: string | number;
+  unit: string;
+  reason: string;
+  source: string;
 }
 
 export interface OrderExplainResponse {

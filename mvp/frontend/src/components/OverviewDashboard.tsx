@@ -238,6 +238,104 @@ export default function OverviewDashboard({
         )}
       </section>
 
+      {/* R13: Neutral IN_TRANSIT vs At-Risk separation cards */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div
+          data-testid="in-transit-card"
+          className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-700">
+              Đang về, chưa đến hạn
+            </p>
+            <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+              Không phải thất thoát
+            </span>
+          </div>
+          <p className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
+            {summary.in_transit_orders ?? 0} đơn ·{" "}
+            {formatVnd(summary.in_transit_vnd ?? 0)}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Không cần làm gì; hệ thống tự kiểm tra lại
+            {summary.next_recheck_date ? ` ngày ${summary.next_recheck_date}` : " sau hạn ân hạn"}.
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-amber-900">
+              Tiền đang gặp rủi ro
+            </p>
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+              Cần xử lý
+            </span>
+          </div>
+          <p className="mt-1.5 text-xl font-bold text-amber-800 tabular-nums">
+            {formatVnd(summary.positive_exposure_at_risk_vnd)}
+          </p>
+          <p className="mt-1 text-xs text-amber-900/75">
+            Đang giữ thừa tiền khách (P0):{" "}
+            <strong className="tabular-nums">
+              {formatVnd(summary.excess_customer_money_vnd)}
+            </strong>
+          </p>
+        </div>
+      </section>
+
+      {/* R13: Per-channel speed & ageing breakdown */}
+      {overview.channels && overview.channels.length > 0 && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5">
+          <h3 className="mb-3 text-sm font-semibold text-slate-900">
+            Hiệu quả theo từng kênh
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 text-[11px] font-medium text-slate-500">
+                <tr>
+                  <th className="py-2 pr-3">Kênh</th>
+                  <th className="py-2 pr-3 text-right">Đơn</th>
+                  <th className="py-2 pr-3 text-right">Khớp</th>
+                  <th className="py-2 pr-3 text-right">Phí %</th>
+                  <th className="py-2 pr-3 text-right">Tốc độ (T+n)</th>
+                  <th className="py-2 pr-3 text-right">Đang về</th>
+                  <th className="py-2 text-right">Tuổi nợ &gt;30 ngày</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {overview.channels.map((ch) => (
+                  <tr key={ch.channel_code}>
+                    <td className="py-2 pr-3 font-semibold text-slate-900">
+                      {ch.channel_code}
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-slate-700">
+                      {ch.orders}
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-[#006837]">
+                      {ch.match_rate_pct}%
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-slate-700">
+                      {ch.effective_fee_pct}%
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-slate-700">
+                      {ch.avg_settlement_speed_bd ?? 0} ngày LV
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-slate-600">
+                      {ch.in_transit_vnd ? formatVnd(ch.in_transit_vnd) : "—"}
+                    </td>
+                    <td className="py-2 text-right tabular-nums font-medium text-red-700">
+                      {ch.ageing_vnd?.over_30d
+                        ? formatVnd(ch.ageing_vnd.over_30d)
+                        : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {/* Ageing Buckets */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">

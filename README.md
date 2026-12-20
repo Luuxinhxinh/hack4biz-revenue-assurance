@@ -57,6 +57,6 @@ hack4biz-revenue-assurance/
 | 6 | Sequence Diagram | Pending | `deliverables/06_Sequence_Diagram/` |
 | 7 | API Specification | Pending | `deliverables/07_API_Specification/` |
 | 8 | Prompt Engineering Document | Pending | `deliverables/08_Prompt_Engineering_Document/` |
-| 9 | Source Code (GitHub + commit hash) | Pending | `mvp/` |
-| 10 | Technical & Testing README | Pending | `mvp/README.md` (to be synced at repo root before submission) |
+| 9 | Source Code (GitHub + commit hash) | In Progress | [`mvp/`](./mvp/) (pending final freeze commit) |
+| 10 | Technical & Testing README | **Done** | [`mvp/README.md`](./mvp/README.md) |
 | 11 | Video Demo (3–5 min) | Pending | `deliverables/11_Video_Demo/` |

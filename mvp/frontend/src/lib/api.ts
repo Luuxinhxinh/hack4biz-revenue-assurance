@@ -8,6 +8,7 @@ import type {
   CopilotChatPayload,
   CopilotChatResponse,
   CreateApprovalPayload,
+  DemoMerchantCatalogItem,
   DraftClaimResponse,
   FinancingReadinessResponse,
   GrantConsentPayload,
@@ -17,11 +18,24 @@ import type {
   NonSalesResponse,
   OrderExplainResponse,
   OrderFinding,
+  OrderInvestigateResponse,
   OrderListResponse,
+  RuleParam,
+  SessionInfo,
 } from "./types";
 
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+let activeSessionToken: string | null = null;
+
+export function setSessionToken(token: string | null): void {
+  activeSessionToken = token;
+}
+
+export function getSessionToken(): string | null {
+  return activeSessionToken;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -36,10 +50,14 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const authHeader: Record<string, string> = activeSessionToken
+    ? { Authorization: `Bearer ${activeSessionToken}` }
+    : {};
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...authHeader,
       ...init?.headers,
     },
     cache: "no-store",
@@ -59,21 +77,87 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export function listDemoMerchants(): Promise<{
+  count: number;
+  merchants: DemoMerchantCatalogItem[];
+}> {
+  return request<{ count: number; merchants: DemoMerchantCatalogItem[] }>(
+    "/api/demo/merchants"
+  );
+}
+
+export function createDemoSession(payload: {
+  merchant_id: string | null;
+  role: "owner" | "approver" | "rm";
+  display_name: string;
+}): Promise<SessionInfo> {
+  return request<SessionInfo>("/api/session", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listRules(): Promise<{ count: number; rules: RuleParam[] }> {
+  return request<{ count: number; rules: RuleParam[] }>("/api/rules");
+}
+
+export function investigateOrder(
+  merchantId: string,
+  orderId: string,
+  language: AiLanguage = "vi"
+): Promise<OrderInvestigateResponse> {
+  return request<OrderInvestigateResponse>(
+    `/api/merchants/${encodeURIComponent(merchantId)}/orders/${encodeURIComponent(orderId)}/investigate`,
+    {
+      method: "POST",
+      body: JSON.stringify({ language }),
+    }
+  );
+}
+
 export function listMerchants(): Promise<MerchantListResponse> {
   return request<MerchantListResponse>("/api/merchants");
 }
 
-export function getOverview(merchantId: string): Promise<MerchantOverview> {
+export interface DatePeriodFilter {
+  startDate?: string;
+  endDate?: string;
+}
+
+function buildQuery(params: Record<string, string | boolean | undefined>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== "") {
+      qs.set(k, String(v));
+    }
+  }
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+export function getOverview(
+  merchantId: string,
+  period?: DatePeriodFilter
+): Promise<MerchantOverview> {
+  const qs = buildQuery({
+    start_date: period?.startDate,
+    end_date: period?.endDate,
+  });
   return request<MerchantOverview>(
-    `/api/merchants/${encodeURIComponent(merchantId)}/overview`
+    `/api/merchants/${encodeURIComponent(merchantId)}/overview${qs}`
   );
 }
 
 export function listOrders(
   merchantId: string,
-  onlyExceptions = false
+  onlyExceptions = false,
+  period?: DatePeriodFilter
 ): Promise<OrderListResponse> {
-  const qs = onlyExceptions ? "?only_exceptions=true" : "";
+  const qs = buildQuery({
+    only_exceptions: onlyExceptions ? true : undefined,
+    start_date: period?.startDate,
+    end_date: period?.endDate,
+  });
   return request<OrderListResponse>(
     `/api/merchants/${encodeURIComponent(merchantId)}/orders${qs}`
   );
@@ -88,9 +172,16 @@ export function getOrderDetail(
   );
 }
 
-export function getNonSales(merchantId: string): Promise<NonSalesResponse> {
+export function getNonSales(
+  merchantId: string,
+  period?: DatePeriodFilter
+): Promise<NonSalesResponse> {
+  const qs = buildQuery({
+    start_date: period?.startDate,
+    end_date: period?.endDate,
+  });
   return request<NonSalesResponse>(
-    `/api/merchants/${encodeURIComponent(merchantId)}/non-sales`
+    `/api/merchants/${encodeURIComponent(merchantId)}/non-sales${qs}`
   );
 }
 

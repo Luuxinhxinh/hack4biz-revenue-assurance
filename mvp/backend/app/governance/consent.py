@@ -67,6 +67,25 @@ def grant_consent(
     }
 
 
+def get_latest_consent(
+    conn: sqlite3.Connection,
+    merchant_id: str,
+    scope: str = "financing_readiness",
+) -> dict[str, Any] | None:
+    """Return the latest GRANTED consent record for merchant_id and scope, or None."""
+    row = conn.execute(
+        """
+        SELECT consent_id, merchant_id, scope, purpose, granted_by, granted_at, status
+        FROM merchant_consents
+        WHERE merchant_id = ? AND scope = ? AND status = 'GRANTED'
+        ORDER BY granted_at DESC, rowid DESC
+        LIMIT 1
+        """,
+        (merchant_id, scope),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
 def require_financing_consent(conn: sqlite3.Connection, merchant_id: str) -> dict[str, Any]:
     """Raise HTTP 403 if the merchant has not granted active financing consent."""
     row = conn.execute(

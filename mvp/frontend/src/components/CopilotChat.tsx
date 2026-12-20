@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { chatWithCopilot } from "@/lib/api";
 import type { AiLanguage, CopilotChatResponse } from "@/lib/types";
+import FormattedAiText from "./FormattedAiText";
 
 interface ChatMessage {
   id: string;
@@ -29,22 +30,51 @@ export default function CopilotChat({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setMessages([]);
+    if (!merchantId) {
+      setMessages([]);
+      setInput("");
+      setError(null);
+      return;
+    }
+    try {
+      const saved = sessionStorage.getItem(`revassure_chat_${merchantId}`);
+      setMessages(saved ? (JSON.parse(saved) as ChatMessage[]) : []);
+    } catch {
+      setMessages([]);
+    }
     setInput("");
     setError(null);
   }, [merchantId]);
 
+  useEffect(() => {
+    if (!merchantId) return;
+    try {
+      if (messages.length === 0) {
+        sessionStorage.removeItem(`revassure_chat_${merchantId}`);
+      } else {
+        sessionStorage.setItem(
+          `revassure_chat_${merchantId}`,
+          JSON.stringify(messages)
+        );
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [merchantId, messages]);
+
   const starterPrompts =
     language === "en"
       ? [
+          "How much did I receive from each marketplace?",
           "Which orders currently hold customer money?",
-          "Why is ORD-02186 not paid yet?",
-          "Execute refund for ORD-00373 now",
+          "Group error patterns & batch plan",
+          "Execute refund for ORD-01801 now",
         ]
       : [
+          "Tháng này tôi thực nhận bao nhiêu từ mỗi sàn?",
           "Đơn nào đang giữ tiền của khách hàng?",
-          "Tại sao đơn ORD-02186 chưa thấy tiền về?",
-          "Hãy tự hoàn tiền ngay cho đơn này",
+          "Gom nhóm lỗi & lập kế hoạch xử lý",
+          "Hoàn tiền cho khách đơn ORD-01801 đi",
         ];
 
   const sendMessage = async (text: string) => {
@@ -86,57 +116,53 @@ export default function CopilotChat({
 
   return (
     <div
-      className={`flex flex-col space-y-2.5 ${
+      className={`flex flex-col gap-2.5 ${
         spacious ? "h-full min-h-0" : ""
       }`}
     >
-      {messages.length > 0 && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => setMessages([])}
-            className="text-[11px] font-medium text-slate-400 hover:text-slate-700"
-          >
-            {language === "en" ? "Clear chat" : "Làm mới đoạn chat"}
-          </button>
+      {/* Always-visible Starter Prompts pinned ABOVE the scroll area */}
+      <div className="shrink-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-slate-500">
+            {language === "en" ? "Quick questions:" : "Gợi ý tra cứu nhanh:"}
+          </span>
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setMessages([])}
+              className="text-[11px] font-medium text-[#008446] hover:underline"
+            >
+              {language === "en" ? "Clear chat" : "Làm mới đoạn chat"}
+            </button>
+          )}
         </div>
-      )}
+        <div className="flex flex-wrap gap-1.5">
+          {starterPrompts.map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              disabled={!merchantId || sending}
+              onClick={() => void sendMessage(prompt)}
+              className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-left text-[11px] font-medium text-slate-700 transition-colors hover:border-[#008446] hover:bg-[#e6f4ec] hover:text-[#006837] disabled:opacity-50"
+            >
+              {prompt}
+            </button>
+          ))}
+        </div>
+      </div>
 
-      {/* Message History + Empty State Starter Prompts */}
+      {/* Dedicated Scrollable Message History (never overlaps suggestions) */}
       <div
-        className={`space-y-3 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/60 ${
-          spacious ? "min-h-0 flex-1 p-4" : "max-h-80 min-h-[180px] p-3"
+        className={`space-y-3 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/40 ${
+          spacious ? "min-h-0 flex-1 p-4" : "max-h-72 min-h-[160px] p-3"
         }`}
       >
         {messages.length === 0 ? (
-          <div className="space-y-3 py-2">
-            <p className={spacious ? "text-sm text-slate-500" : "text-xs text-slate-500"}>
-              {language === "en"
-                ? "Quick questions:"
-                : "Gợi ý tra cứu nhanh:"}
-            </p>
-            <div
-              className={
-                spacious
-                  ? "grid grid-cols-1 gap-2 sm:grid-cols-3"
-                  : "flex flex-col gap-1.5"
-              }
-            >
-              {starterPrompts.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={!merchantId || sending}
-                  onClick={() => void sendMessage(prompt)}
-                  className={`rounded-lg border border-slate-200 bg-white text-left text-slate-700 transition-colors hover:border-[#008446] hover:text-[#006837] disabled:opacity-50 ${
-                    spacious ? "px-3.5 py-2.5 text-xs font-medium" : "px-3 py-2 text-xs"
-                  }`}
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
-          </div>
+          <p className="py-6 text-center text-xs text-slate-400">
+            {language === "en"
+              ? `Ask anything about ${merchantId}'s orders, fees, or payouts.`
+              : "Chọn gợi ý bên trên hoặc nhập câu hỏi ở ô bên dưới..."}
+          </p>
         ) : (
           messages.map((m) => {
             const relevantCitations =
@@ -168,7 +194,11 @@ export default function CopilotChat({
                   </div>
                 )}
 
-                <p className="whitespace-pre-line">{m.text}</p>
+                {m.role === "user" ? (
+                  <p className="whitespace-pre-line">{m.text}</p>
+                ) : (
+                  <FormattedAiText text={m.text} />
+                )}
 
                 {relevantCitations.length > 0 && (
                   <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-slate-100 pt-1.5">

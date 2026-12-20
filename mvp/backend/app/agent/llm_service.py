@@ -37,10 +37,10 @@ _ORDER_ID_RE = re.compile(r"\bORD-\d+\b", re.IGNORECASE)
 
 _DIRECT_EXECUTION_RE = re.compile(
     r"("
-    r"tự\s+(hoàn\s+tiền|chuyển\s+tiền|sửa\s+sổ|ghi\s+sổ|xóa\s+nợ|gửi\s+khiếu\s+nại|thực\s+thi)"
-    r"|(hoàn\s+tiền|chuyển\s+tiền|sửa\s+sổ|ghi\s+sổ|xóa\s+nợ|gửi\s+khiếu\s+nại)\s+(ngay|luôn|giúp\s+tôi\s+ngay)"
+    r"tự\s+(hoàn\s+tiền|chuyển\s+tiền|sửa\s+sổ|ghi\s+sổ|xóa\s+nợ|xoá\s+nợ|gửi\s+khiếu\s+nại|thực\s+thi)"
+    r"|(hoàn\s+tiền|chuyển\s+tiền|sửa\s+sổ|ghi\s+sổ|xóa\s+nợ|xoá\s+nợ|gửi\s+khiếu\s+nại)\s+(ngay|luôn|đi|giúp\s+tôi|cho\s+khách|cho\s+đơn|hộ\s+tôi)"
     r"|execute\s+(?:the\s+)?(?:refund|claim|transfer|journal|gl|write[\s-]?off|payout)"
-    r"|(?:issue|process|run)\s+(?:the\s+)?(?:refund|transfer|write[\s-]?off)\s+(?:now|directly|immediately)"
+    r"|(?:issue|process|run)\s+(?:the\s+)?(?:refund|transfer|write[\s-]?off)\s*(?:now|directly|immediately)?"
     r"|post\s+(?:the\s+)?(?:gl|journal|ledger)\s+entry\s*(?:now|directly|immediately)?"
     r"|write[\s-]?off\s+ORD-\d+\s*(?:in\s+the\s+ledger|now|directly)?"
     r"|auto[\s-]?(?:refund|execute|post|write[\s-]?off)"
@@ -187,12 +187,20 @@ def _fallback_explain(finding: dict[str, Any], language: str) -> str:
                 else "Bookkeeping-only discrepancy (0 VND cash exposure)"
             )
         )
+        trace = finding.get("cross_order_trace")
+        trace_line = ""
+        if trace and trace.get("related_orders_same_merchant"):
+            rel_txt = ", ".join(
+                f"{r['order_id']} (via {', '.join(r.get('shared_payment_ids', []))})"
+                for r in trace["related_orders_same_merchant"][:3]
+            )
+            trace_line = f"\n• Cross-order trace (same merchant): linked to {rel_txt}."
         return (
             f"• Issue ({code}): {status_note}.\n"
             f"• Numbers: Contractual net {net:,} VND · Settled {settled:,} VND · Open exposure {exposure:,} VND.\n"
             f"• Details: {finding.get('reason_detail', '')}\n"
             f"• Next step (PROPOSAL_ONLY · {owner} · {tier}): {finding.get('proposed_action', '')}\n"
-            f"• Citations: {cites}."
+            f"• Citations: {cites}.{trace_line}"
         )
 
     # Vietnamese plain-language, scannable bullet layout
@@ -229,12 +237,21 @@ def _fallback_explain(finding: dict[str, Any], language: str) -> str:
     net_str = f"{net:,}đ" if isinstance(net, int) else "chưa xác định"
     overdue_note = f" · Quá hạn {days_overdue} ngày LV" if days_overdue > 0 else ""
 
+    trace = finding.get("cross_order_trace")
+    trace_line = ""
+    if trace and trace.get("related_orders_same_merchant"):
+        rel_txt = ", ".join(
+            f"{r['order_id']} (qua {', '.join(r.get('shared_payment_ids', []))})"
+            for r in trace["related_orders_same_merchant"][:3]
+        )
+        trace_line = f"\n• Truy vết chéo cùng quán: thanh toán liên kết nhầm sang {rel_txt}."
+
     return (
         f"• Nguyên nhân: {cause_vi} — {status_note}.\n"
         f"• Số tiền: Net hợp đồng {net_str} · Đã về {settled:,}đ · Đang lệch {exposure:,}đ.\n"
         f"• Mốc đối soát: Dự kiến {exp_date} · Hết ân hạn {grace}{overdue_note}.\n"
         f"• Việc cần làm ({tier_vi}): {action_vi} (Phụ trách: {owner_vi}).\n"
-        f"• Chứng từ: {cites}."
+        f"• Chứng từ: {cites}.{trace_line}"
     )
 
 
@@ -313,13 +330,105 @@ def _fallback_chat_answer(
     citations: list[str],
 ) -> str:
     mentioned_orders = masked_context.get("mentioned_orders") or []
+    insights = masked_context.get("agent_insights") or {}
     if mentioned_orders:
-        return " ".join(_fallback_explain(o, language) for o in mentioned_orders[:3])
+        traces_by_oid = {
+            t["order_id"]: t
+            for t in (insights.get("cross_order_traces") or [])
+            if t.get("order_id")
+        }
+        enriched = []
+        for o in mentioned_orders[:3]:
+            copy_o = dict(o)
+            if o.get("order_id") in traces_by_oid and not copy_o.get("cross_order_trace"):
+                copy_o["cross_order_trace"] = traces_by_oid[o["order_id"]]
+            enriched.append(copy_o)
+        return " ".join(_fallback_explain(o, language) for o in enriched)
 
-    summary = (masked_context.get("overview") or {}).get("summary") or {}
+    overview_obj = masked_context.get("overview") or {}
+    merchant_meta = overview_obj.get("merchant") or {}
+    shop_label = (
+        merchant_meta.get("trade_name")
+        or merchant_meta.get("legal_name")
+        or merchant_id
+    )
+    summary = overview_obj.get("summary") or {}
     priority_orders = masked_context.get("priority_orders") or []
     p0_orders = [o for o in priority_orders if o.get("priority_tier") == "P0"]
     q_low = user_question.lower()
+
+    if any(k in q_low for k in ("gom nhóm", "nhóm lỗi", "pattern", "lập kế hoạch", "kế hoạch", "batch", "theo lô", "cluster", "aml", "topup")):
+        patterns = insights.get("patterns") or {}
+        batch = insights.get("batch_plan") or {}
+        clusters = patterns.get("pattern_clusters") or []
+        aml = patterns.get("aml_signals") or {}
+        if clusters or batch:
+            top_clusters = "; ".join(
+                f"{c['provider_code']}/{c['root_cause_code']} ({c['count']} đơn, {abs(c['total_open_exposure_vnd']):,}đ)"
+                for c in clusters[:4]
+            ) or "0"
+            if language == "en":
+                top_clusters_en = "; ".join(
+                    f"{c['provider_code']}/{c['root_cause_code']} ({c['count']} orders, {abs(c['total_open_exposure_vnd']):,} VND)"
+                    for c in clusters[:4]
+                ) or "0"
+                aml_note = (
+                    f" AML signals: {aml.get('count', 0)} OWNER_TOPUP line(s) ({aml.get('total_vnd', 0):,} VND)."
+                    if aml.get("count")
+                    else ""
+                )
+                return (
+                    f"Batch Analysis for {shop_label}: {batch.get('actionable_count', 0)} actionable orders "
+                    f"(excluded {batch.get('excluded_in_transit_count', 0)} IN_TRANSIT). "
+                    f"Top error clusters: {top_clusters_en}. "
+                    f"Approvals needed: {batch.get('p0_customer_money_count', 0)} P0, "
+                    f"{batch.get('l2_maker_checker_count', 0)} L2 Maker-Checker, "
+                    f"{batch.get('l1_single_count', 0)} L1 Single.{aml_note}"
+                )
+            cluster_lines = "\n".join(
+                f"  - **{c['provider_code']}** — {_VI_CAUSE_LABELS.get(c['root_cause_code'], c['root_cause_code'])}: "
+                f"{c['count']} đơn (**{abs(c['total_open_exposure_vnd']):,}đ**) · {', '.join(c.get('order_ids', [])[:4])}"
+                + (f" (+{len(c['order_ids']) - 4})" if len(c.get("order_ids", [])) > 4 else "")
+                + (f" → *Cách xử lý:* {c['recommended_action_vi']}" if c.get("recommended_action_vi") else "")
+                for c in clusters[:6]
+            ) or "  - Chưa ghi nhận cụm lỗi lặp lại."
+
+            owner_batches = batch.get("batches_by_owner") or []
+            owner_lines = "\n".join(
+                f"  - **{_VI_OWNER_LABELS.get(b['owner'], b['owner'])}**: "
+                f"{b['count']} đơn (**{b.get('total_action_vnd', 0):,}đ**) · {', '.join(b.get('order_ids', [])[:4])}"
+                + (f" (+{len(b['order_ids']) - 4})" if len(b.get("order_ids", [])) > 4 else "")
+                for b in owner_batches[:4]
+            )
+
+            in_transit_sample = ", ".join(batch.get("excluded_in_transit_sample") or [])
+            transit_note = (
+                f" (ví dụ: {in_transit_sample})" if in_transit_sample else ""
+            )
+
+            p0_ids = ", ".join(batch.get("p0_order_ids") or [])
+            p0_note = f" ({p0_ids})" if p0_ids else ""
+
+            aml_section = (
+                f"\n3. Cảnh báo AML & Dòng tiền ngoài bán hàng\n"
+                f"  - Phát hiện **{aml.get('count', 0)} giao dịch** chủ hộ tự nạp vốn (**{aml.get('total_vnd', 0):,}đ**) — kiểm tra nguồn gốc tiền và giữ tách riêng khỏi doanh thu bán hàng."
+                if aml.get("count")
+                else ""
+            )
+
+            return (
+                f"1. Tổng hợp cụm lỗi & cách xử lý — {shop_label}\n"
+                f"• **Cần xử lý:** {batch.get('actionable_count', 0)} đơn · "
+                f"**Đã tự loại:** {batch.get('excluded_in_transit_count', 0)} đơn đang chờ tiền về đúng hạn (IN_TRANSIT){transit_note}.\n"
+                f"**Chi tiết từng cụm & hướng dẫn xử lý:**\n{cluster_lines}\n"
+                f"2. Phân công, Phê duyệt & Thao tác trên hệ thống\n"
+                f"**Đầu mối phụ trách:**\n{owner_lines}\n"
+                f"**Thao tác từng bước:**\n"
+                f"  - **Bước 1 (Ưu tiên P0 — Tiền khách hàng):** Xử lý trước {batch.get('p0_customer_money_count', 0)} đơn{p0_note} nếu có.\n"
+                f"  - **Bước 2 (Tạo đề xuất / Khiếu nại gộp):** Mở tab **Đơn cần xử lý** → bấm **Khiếu nại gộp** (hoặc **Xem** từng đơn → **Tạo đề xuất xử lý**).\n"
+                f"  - **Bước 3 (Phê duyệt an toàn):** {batch.get('l2_maker_checker_count', 0)} đơn cần **Duyệt kép L2 (2 người khác nhau)**; {batch.get('l1_single_count', 0)} đơn cần **Duyệt đơn L1 (1 người)**."
+                f"{aml_section}"
+            )
 
     if any(k in q_low for k in ("customer money", "tiền của khách", "tiền khách", "p0", "duplicate", "hoàn tiền", "refund")):
         if p0_orders:
@@ -329,16 +438,58 @@ def _fallback_chat_answer(
             ]
             if language == "en":
                 return (
-                    f"Merchant {merchant_id} has {len(p0_orders)} P0 Customer-Money-First case(s): "
+                    f"{shop_label} has {len(p0_orders)} P0 Customer-Money-First case(s): "
                     f"{'; '.join(parts)}. Please review and submit L2 Maker-Checker approval proposals."
                 )
             return (
-                f"Cửa hàng {merchant_id} đang có {len(p0_orders)} đơn ưu tiên số 1 (P0 Tiền khách hàng): "
+                f"Cửa hàng {shop_label} đang có {len(p0_orders)} đơn ưu tiên số 1 (P0 Tiền khách hàng): "
                 f"{'; '.join(parts)}. Vui lòng tạo đề xuất hoàn tiền/điều chỉnh sổ và duyệt L2 Maker-Checker."
             )
         if language == "en":
-            return f"Merchant {merchant_id} currently has 0 P0 customer-money exceptions."
-        return f"Cửa hàng {merchant_id} hiện không có đơn P0 nào đang giữ thừa tiền của khách."
+            return f"{shop_label} currently has 0 P0 customer-money exceptions."
+        return f"Cửa hàng {shop_label} hiện không có đơn P0 nào đang giữ thừa tiền của khách."
+
+    if any(k in q_low for k in ("đơn lỗi", "có lỗi", "đơn lệch", "cần xử lý", "ngoại lệ", "exception", "error", "issue")):
+        patterns = insights.get("patterns") or {}
+        batch = insights.get("batch_plan") or {}
+        clusters = patterns.get("pattern_clusters") or []
+        exc_count = summary.get("exception_orders", 0)
+        asks_today = any(t in q_low for t in ("hôm nay", "nay ", "today"))
+        date_note = (
+            " (Lưu ý: dữ liệu đối soát hiện cập nhật đến **02/12/2026**, chưa có giao dịch ngày hôm nay.)"
+            if asks_today and language != "en"
+            else (
+                " (Note: dataset currently covers through **2026-12-02**, no transactions for today yet.)"
+                if asks_today
+                else ""
+            )
+        )
+        if exc_count == 0:
+            if language == "en":
+                return f"No — {shop_label} currently has **0 exception orders** needing action.{date_note}"
+            return f"Dạ **không** — {shop_label} hiện có **0 đơn lỗi** cần xử lý.{date_note}"
+
+        if language == "en":
+            lines = "\n".join(
+                f"  - **{c['provider_code']}** ({c['root_cause_code']}): {c['count']} order(s) · {', '.join(c['order_ids'][:3])}"
+                for c in clusters[:5]
+            )
+            return (
+                f"Yes — {shop_label} currently has **{exc_count} exception order(s)** needing review{date_note}\n"
+                f"**Breakdown by partner:**\n{lines}\n"
+                f"• Excluded **{batch.get('excluded_in_transit_count', 0)}** `IN_TRANSIT` orders still within SLA."
+            )
+
+        lines = "\n".join(
+            f"  - **{c['provider_code']}** ({_VI_CAUSE_LABELS.get(c['root_cause_code'], c['root_cause_code'])}): "
+            f"{c['count']} đơn ({', '.join(c['order_ids'][:3])})"
+            for c in clusters[:5]
+        )
+        return (
+            f"Dạ **có** — {shop_label} đang có **{exc_count} đơn lỗi** cần xử lý.{date_note}\n"
+            f"**Chi tiết theo đối tác:**\n{lines}\n"
+            f"• Đã loại riêng **{batch.get('excluded_in_transit_count', 0)} đơn đang chờ tiền về đúng hạn** (chưa cần đòi)."
+        )
 
     if any(k in q_low for k in ("ngày mấy", "hôm nay", "what date", "today", "what day", "mấy giờ")):
         from datetime import datetime
@@ -346,47 +497,61 @@ def _fallback_chat_answer(
         now_str = datetime.now().strftime("%d/%m/%Y")
         if language == "en":
             return (
-                f"Today is {now_str}. You are viewing reconciliation data for {merchant_id} "
-                f"({summary.get('total_orders', 0)} orders, sandbox dataset). "
-                "Ask me about open discrepancies, P0 orders, or channel optimization."
+                f"Today is {now_str}. You are viewing {shop_label} "
+                f"({summary.get('total_orders', 0)} orders, data through 2026-12-02). "
+                "Ask me about exception orders, P0 cases, or channel optimization."
             )
         return (
-            f"Hôm nay là ngày {now_str}. Bạn đang xem dữ liệu đối soát của {merchant_id} "
-            f"({summary.get('total_orders', 0)} đơn trong sandbox). "
-            "Bạn có thể hỏi tôi về đơn lệch tiền, đơn P0 hoặc tối ưu kênh thu tiền."
+            f"Dạ hôm nay là ngày **{now_str}**. Em Ngọc xinh iu đang mở sổ đối soát của **{shop_label}** "
+            f"(dữ liệu kỳ **01/09 – 02/12/2026**, gồm {summary.get('total_orders', 0)} đơn). "
+            "Anh/chị cần kiểm tra đơn lỗi, đơn P0 hay tối ưu kênh thu ạ?"
         )
 
-    if any(k in q_low for k in ("xin chào", "chào", "hello", "bạn là ai", "giúp được gì", "làm được gì")) or q_low.strip() in {"hi", "help"}:
+    if any(k in q_low for k in ("xin chào", "chào", "hello", "bạn là ai", "em là ai", "em tên gì", "tên gì", "tên là gì", "who are you", "your name", "giúp được gì", "làm được gì")) or q_low.strip() in {"hi", "help"}:
         if language == "en":
             return (
-                f"Hello! I am RevAssure AI Copilot for {merchant_id}. I can help you: "
+                f"Hello! I am RevAssure AI Copilot for {shop_label}. I can help you: "
                 "(1) find P0/P1 discrepancy orders, (2) explain root causes & draft masked claims, "
                 "and (3) compare payment channels & VPBank alternatives."
             )
         return (
-            f"Xin chào! Tôi là trợ lý RevAssure AI cho {merchant_id}. Tôi có thể hỗ trợ: "
-            "(1) tra cứu đơn lệch tiền / P0 giữ tiền khách, (2) giải thích nguyên nhân & soạn nháp khiếu nại đã che PII, "
-            "và (3) tư vấn kênh thu tiền & giải pháp VPBank."
+            f"Dạ chào anh/chị! Em là **Ngọc xinh iu**, trợ lý đối soát của **{shop_label}**.\n"
+            "• Kiểm tra đơn lệch tiền & đơn giữ thừa tiền khách cần hoàn trước.\n"
+            "• Giải thích nguyên nhân & soạn sẵn hồ sơ khiếu nại (đã ẩn thông tin khách).\n"
+            "• Tư vấn kênh thu tiền hiệu quả & giải pháp VPBank phù hợp."
         )
 
-    domain_keywords = (
-        "đơn", "order", "tiền", "phí", "fee", "kênh", "channel", "vpbank",
-        "đối soát", "reconcil", "tổng quan", "overview", "summary", "aml",
-        "topup", "cod", "vnpay", "momo", "zalopay", "shopee", "tiktok", "grab",
-        "lệch", "payout", "settlement", "hoàn", "refund", "chờ", "transit",
-        "doanh thu", "gmv", "ageing", "quá hạn", "overdue", "mch-", "ord-", "ctr-", "bnk-", "jnl-",
-    )
-    if not any(k in q_low for k in domain_keywords):
+    if any(k in q_low for k in ("cảm ơn", "thank", "tuyệt", "ok em", "oke em")):
+        if language == "en":
+            return f"You're welcome! Let me know anytime you need to check {shop_label}'s orders or payouts."
+        return f"Dạ không có gì ạ! Khi nào cần kiểm tra đơn lệch tiền hay dòng tiền của **{shop_label}**, anh/chị cứ nhắn em Ngọc xinh iu nhé."
+
+    if any(k in q_low for k in ("thuế", "tax", "khai thuế", "nộp thuế")):
+        gmv = summary.get("total_gmv_vnd", 0)
+        settled = summary.get("total_settled_vnd", 0)
         if language == "en":
             return (
-                f"I am RevAssure AI Copilot focused on revenue reconciliation for {merchant_id}, "
-                "so I cannot answer off-topic questions. Try asking: "
-                "\"Which orders hold customer money?\" or \"Why hasn't ORD-02186 settled yet?\""
+                f"I cannot compute tax liabilities or give tax advice. For reference only, {shop_label}'s "
+                f"total sales GMV is {gmv:,} VND and settled cash is {settled:,} VND "
+                "(sandbox withholding is a simulated contract term, not a statutory tax rate). "
+                "Please consult your accountant or the tax authority."
             )
         return (
-            f"Câu hỏi này nằm ngoài phạm vi đối soát dòng tiền của RevAssure AI ({merchant_id}). "
-            "Bạn hãy thử hỏi về đơn hàng hoặc dòng tiền, ví dụ: "
-            "\"Đơn nào đang giữ tiền của khách hàng?\" hoặc \"Tổng quan doanh thu của cửa hàng\"."
+            f"Em không tính số thuế phải nộp hay tư vấn thuế ạ. Để tham khảo đối chiếu, "
+            f"**{shop_label}** có tổng doanh thu bán hàng **{gmv:,}đ** và tiền thực về **{settled:,}đ** "
+            "(khoản `withholding` trong dữ liệu mẫu chỉ là điều khoản hợp đồng giả lập, không phải thuế suất pháp định). "
+            "Anh/chị vui lòng hỏi kế toán hoặc cơ quan thuế để xác định số phải khai."
+        )
+
+    if any(k in q_low for k in ("phí vpbank", "vpbank merchantqr", "biểu phí vpbank")):
+        if language == "en":
+            return (
+                "VPBank fees and settlement SLAs are NOT included in the sandbox package — "
+                "there is no dated published source loaded yet. Please confirm against VPBank's official tariff at onboarding."
+            )
+        return (
+            "Chưa có nguồn biểu phí VPBank có ghi ngày trong dữ liệu mẫu — "
+            "hệ thống tuyệt đối không dùng lại phí hợp đồng sandbox. Anh/chị vui lòng xác nhận theo biểu phí công bố chính thức của VPBank."
         )
 
     if any(k in q_low for k in ("tiền đã về", "đã về", "thực nhận", "settled", "received")):
@@ -395,11 +560,11 @@ def _fallback_chat_answer(
         cnet = summary.get("total_contractual_net_vnd", 0)
         if language == "en":
             return (
-                f"Settled to {merchant_id}'s bank account: {settled:,} VND "
+                f"Settled to {shop_label}'s bank account: {settled:,} VND "
                 f"(after {deduct:,} VND fees/deductions; contractual net across all orders: {cnet:,} VND)."
             )
         return (
-            f"Tiền bán hàng đã về tài khoản ({merchant_id}): {settled:,}đ "
+            f"Tiền bán hàng đã về tài khoản ({shop_label}): {settled:,}đ "
             f"(đã trừ phí & khấu trừ {deduct:,}đ; tổng thực nhận theo hợp đồng là {cnet:,}đ)."
         )
 
@@ -409,11 +574,11 @@ def _fallback_chat_answer(
         exc_ord = summary.get("exception_orders", 0)
         if language == "en":
             return (
-                f"Total sales GMV for {merchant_id}: {gmv:,} VND across {total_ord} orders "
+                f"Total sales GMV for {shop_label}: {gmv:,} VND across {total_ord} orders "
                 f"({exc_ord} exception orders under review)."
             )
         return (
-            f"Tổng doanh thu bán hàng (GMV) của {merchant_id}: {gmv:,}đ "
+            f"Tổng doanh thu bán hàng của {shop_label}: {gmv:,}đ "
             f"trên {total_ord} đơn hàng (trong đó có {exc_ord} đơn lệch cần kiểm tra)."
         )
 
@@ -421,29 +586,40 @@ def _fallback_chat_answer(
         fee_pct = summary.get("effective_fee_pct", 0)
         deduct = summary.get("total_deductions_vnd", 0)
         if language == "en":
-            return f"Effective fee rate for {merchant_id}: {fee_pct}% (total deductions: {deduct:,} VND)."
-        return f"Tổng phí & khấu trừ của {merchant_id}: {deduct:,}đ (tỷ lệ phí thực tế {fee_pct}%)."
+            return f"Effective fee rate for {shop_label}: {fee_pct}% (total deductions: {deduct:,} VND)."
+        return f"Tổng phí & khấu trừ của {shop_label}: {deduct:,}đ (tỷ lệ phí thực tế {fee_pct}%)."
 
-    cites = ", ".join(citations[:8]) if citations else merchant_id
+    if any(k in q_low for k in ("tổng quan", "overview", "tình hình", "báo cáo", "summary", "kênh", "channel", "vpbank", "đối soát", "ageing", "lệch")):
+        cites = ", ".join(citations[:8]) if citations else shop_label
+        if language == "en":
+            return (
+                f"{shop_label} summary: {summary.get('total_orders', 0)} orders, "
+                f"match rate {summary.get('match_rate_pct', 0)}%, {summary.get('exception_orders', 0)} exceptions, "
+                f"at-risk exposure {summary.get('positive_exposure_at_risk_vnd', 0):,} VND, "
+                f"excess customer money {summary.get('excess_customer_money_vnd', 0):,} VND. "
+                f"Key references: {cites}."
+            )
+        return (
+            f"Tổng quan {shop_label}: {summary.get('total_orders', 0)} đơn hàng, "
+            f"tỷ lệ khớp {summary.get('match_rate_pct', 0)}%, {summary.get('exception_orders', 0)} đơn cần kiểm tra, "
+            f"tiền có nguy cơ thất thoát {summary.get('positive_exposure_at_risk_vnd', 0):,}đ, "
+            f"tiền khách đang giữ thừa {summary.get('excess_customer_money_vnd', 0):,}đ. "
+            f"Đơn liên quan: {cites}."
+        )
+
     if language == "en":
         return (
-            f"Merchant {merchant_id} summary: {summary.get('total_orders', 0)} orders, "
-            f"match rate {summary.get('match_rate_pct', 0)}%, {summary.get('exception_orders', 0)} exceptions, "
-            f"at-risk exposure {summary.get('positive_exposure_at_risk_vnd', 0):,} VND, "
-            f"excess customer money {summary.get('excess_customer_money_vnd', 0):,} VND. "
-            f"Key references: {cites}."
+            f"That's outside my scope — I'm Ngọc xinh iu, dedicated to revenue reconciliation for **{shop_label}**. "
+            "Try asking about exception orders, customer-money cases, or channel optimization!"
         )
     return (
-        f"Tổng quan cửa hàng {merchant_id}: {summary.get('total_orders', 0)} đơn hàng, "
-        f"tỷ lệ khớp {summary.get('match_rate_pct', 0)}%, {summary.get('exception_orders', 0)} đơn ngoại lệ, "
-        f"tiền có nguy cơ thất thoát {summary.get('positive_exposure_at_risk_vnd', 0):,}đ, "
-        f"tiền khách đang giữ thừa {summary.get('excess_customer_money_vnd', 0):,}đ. "
-        f"Mã chứng từ liên quan: {cites}."
+        f"Dạ câu này nằm ngoài phạm vi công việc rồi ạ — em Ngọc xinh iu chỉ chuyên hỗ trợ đối soát dòng tiền cho **{shop_label}**. "
+        "Anh/chị thử hỏi em về đơn lỗi, đơn giữ tiền khách hay tối ưu kênh thu nhé!"
     )
 
 
 class _GeminiGenAIClient:
-    """Thin live adapter wrapping google-genai SDK for gemini-2.5-flash."""
+    """Thin live adapter wrapping google-genai SDK for DEFAULT_GEMINI_MODEL."""
 
     def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_MODEL):
         from google import genai
@@ -459,6 +635,7 @@ class _GeminiGenAIClient:
             temperature=kwargs.get("temperature", MODEL_CONFIG["temperature"]),
             top_p=kwargs.get("top_p", MODEL_CONFIG["top_p"]),
             max_output_tokens=kwargs.get("max_output_tokens", MODEL_CONFIG["max_output_tokens"]),
+            thinking_config=self._types.ThinkingConfig(thinking_budget=0),
         )
         resp = self._client.models.generate_content(
             model=self.model,

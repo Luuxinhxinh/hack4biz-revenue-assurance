@@ -81,6 +81,11 @@ export default function VpbankComparisonCard({
                     {humanizeCopy(alt.what_makes_vpbank_better, compact)}
                   </dd>
                 </div>
+                {alt.breakeven_text && (
+                  <div className="rounded-md border border-emerald-200/80 bg-[#e6f4ec]/50 px-2.5 py-1.5 text-[11px] font-medium text-[#005a2f]">
+                    {alt.breakeven_text}
+                  </div>
+                )}
                 {!compact && (
                   <div className="text-slate-500">
                     <dt className="inline font-medium">

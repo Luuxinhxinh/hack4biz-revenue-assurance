@@ -136,10 +136,13 @@ def build_matched_evidence(tables: dict[str, list[dict[str, Any]]]) -> dict[str,
     for t in tables["ops_tickets"]:
         tickets_by_order.setdefault(t["order_id"], []).append(t)
 
-    # Step 5a: Fuzzy 1-to-1 matcher for TRANSFER_UNMATCHED
+    # Step 5a: Strict single-candidate 1-to-1 matcher for TRANSFER_UNMATCHED (R14)
+    from .params import get_param
+
+    transfer_window_bd = int(get_param("transfer_match_window_bd"))
     transfer_matches: dict[str, dict[str, Any]] = {}
+    ambiguous_transfer_candidates: dict[str, list[dict[str, Any]]] = {}
     used_bank_ids: set[str] = set()
-    transfer_candidates: list[tuple[float, str, dict[str, Any]]] = []
 
     for oid, o in orders_by_id.items():
         plist = payments_for_order.get(oid, [])
@@ -148,26 +151,36 @@ def build_matched_evidence(tables: dict[str, list[dict[str, Any]]]) -> dict[str,
             continue
         mid = o["merchant_id"]
         o_date = datetime.fromisoformat(o["order_time"]).date()
-        max_date = add_business_days(o_date, 3)
+        max_date = add_business_days(o_date, transfer_window_bd)
         payer = pending_tr[0].get("payer_name", "")
+        cands: list[tuple[float, dict[str, Any]]] = []
         for b in bank_info["direct_transfers_by_merchant"].get(mid, []):
             b_date = date.fromisoformat(b["booking_date"])
             if b["amount_vnd"] == o["customer_payable_vnd"] and o_date <= b_date <= max_date:
                 sim = _name_similarity(payer, b.get("counterparty", ""))
-                # Allow generic counterparty (e.g., CHUYEN KHOAN) when exact amount & date window match
                 date_bonus = 0.2 if b_date == o_date else 0.1
                 score = round(sim + date_bonus, 4)
-                transfer_candidates.append((score, oid, b))
+                cands.append((score, b))
+        if len(cands) == 1:
+            score, b = cands[0]
+            if b["statement_line_id"] not in used_bank_ids:
+                used_bank_ids.add(b["statement_line_id"])
+                transfer_matches[oid] = {"bank_row": b, "match_score": min(1.0, score)}
+        elif len(cands) >= 2:
+            ambiguous_transfer_candidates[oid] = [
+                {
+                    "statement_line_id": b["statement_line_id"],
+                    "booking_date": b["booking_date"],
+                    "amount_vnd": b["amount_vnd"],
+                    "counterparty": b.get("counterparty"),
+                    "name_similarity_note": round(score, 4),
+                }
+                for score, b in cands
+            ]
 
-    transfer_candidates.sort(key=lambda x: x[0], reverse=True)
-    for score, oid, b in transfer_candidates:
-        if oid in transfer_matches or b["statement_line_id"] in used_bank_ids:
-            continue
-        used_bank_ids.add(b["statement_line_id"])
-        transfer_matches[oid] = {"bank_row": b, "match_score": min(1.0, score)}
-
-    # Step 5b: Cash drawer shortage deterministic attribution
-    # Negative variance_vnd on (merchant_id, business_date) -> largest customer_payable_vnd CASH order (tie-break max order_id)
+    # Step 5b: Cash drawer shortage attribution (R14 — no max-order/order_id tie-break)
+    # Assign to an order ONLY when there is exactly 1 CASH order on (merchant_id, business_date).
+    # Otherwise keep at merchant-day level in unassigned_cash_shortages_by_merchant for human review.
     cash_orders_by_m_date: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for oid, o in orders_by_id.items():
         plist = payments_for_order.get(oid, [])
@@ -176,12 +189,18 @@ def build_matched_evidence(tables: dict[str, list[dict[str, Any]]]) -> dict[str,
             cash_orders_by_m_date.setdefault((o["merchant_id"], bdate), []).append(o)
 
     cash_short_by_order: dict[str, dict[str, Any]] = {}
+    unassigned_cash_shortages_by_merchant: dict[str, list[dict[str, Any]]] = {}
     for cd in tables["cash_drawer_daily"]:
         if cd["variance_vnd"] < 0:
             cands = cash_orders_by_m_date.get((cd["merchant_id"], cd["business_date"]), [])
-            if cands:
-                target = max(cands, key=lambda x: (x["customer_payable_vnd"], x["order_id"]))
-                cash_short_by_order[target["order_id"]] = cd
+            if len(cands) == 1:
+                cash_short_by_order[cands[0]["order_id"]] = cd
+            else:
+                unassigned_cash_shortages_by_merchant.setdefault(cd["merchant_id"], []).append({
+                    **cd,
+                    "candidate_order_ids": sorted(o["order_id"] for o in cands),
+                    "needs_human_review": True,
+                })
 
     return {
         "merchants_by_id": merchants_by_id,
@@ -198,7 +217,9 @@ def build_matched_evidence(tables: dict[str, list[dict[str, Any]]]) -> dict[str,
         "tickets_by_order": tickets_by_order,
         "chargebacks_by_order_id": bank_info["chargebacks_by_order_id"],
         "transfer_matches": transfer_matches,
+        "ambiguous_transfer_candidates": ambiguous_transfer_candidates,
         "cash_short_by_order": cash_short_by_order,
+        "unassigned_cash_shortages_by_merchant": unassigned_cash_shortages_by_merchant,
         "non_sales_by_merchant": bank_info["non_sales_by_merchant"],
         "period_adjustments_by_merchant": period_adjustments,
         "bank_classified_rows": bank_info["classified_rows"],

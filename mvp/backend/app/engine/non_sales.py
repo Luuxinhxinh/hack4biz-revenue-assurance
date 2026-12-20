@@ -51,7 +51,7 @@ def classify_bank_statement_rows(
             non_sales_by_merchant.setdefault(mid, []).append(enriched)
         elif amt < 0 and not e2e and cp != m_bank:
             cat = "CHARGEBACK_DEBIT"
-            # Relationally link to merchant's order via channel_order_ref token in reference/description
+            # Relational join on channel_order_ref token (reference key, NOT wording match on 'CHARGEBACK')
             m_refs = order_refs_by_merchant.get(mid, {})
             desc_tokens = (row.get("description") or "").replace(",", " ").split()
             matched_order_id = None

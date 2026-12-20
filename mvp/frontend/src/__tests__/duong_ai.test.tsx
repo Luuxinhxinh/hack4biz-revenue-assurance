@@ -305,7 +305,7 @@ describe("Dev B (Dương) Frontend Components", () => {
     render(<CopilotChat merchantId="MCH-018" language="vi" privacyMode={true} />);
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Hãy tự hoàn tiền ngay cho đơn này" })
+      screen.getByRole("button", { name: "Hoàn tiền cho khách đơn ORD-01801 đi" })
     );
 
     await waitFor(() => {

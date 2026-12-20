@@ -22,10 +22,35 @@ def shared_engine() -> ReconciliationEngine:
     return ReconciliationEngine()
 
 
+from app.governance.session import create_session_token  # noqa: E402
+
+
+class _AutoSessionClient(TestClient):
+    """Test helper that attaches a matching HMAC Bearer token per merchant_id in existing tests."""
+
+    def request(self, method: str, url: str, *args, **kwargs):
+        headers = dict(kwargs.pop("headers", None) or {})
+        if "Authorization" not in headers and "/api/merchants" in url:
+            import re
+
+            m = re.search(r"/api/merchants/(MCH-\d+)", url)
+            mid = m.group(1) if m else "MCH-018"
+            name = "Test User"
+            json_body = kwargs.get("json")
+            if isinstance(json_body, dict):
+                name = str(json_body.get("approver_name") or json_body.get("requested_by") or json_body.get("granted_by") or name)
+            if mid not in self.app.state.engine.matched["merchants_by_id"]:
+                mid = "MCH-018"
+            tok = create_session_token(mid, "owner", name)["token"]
+            headers["Authorization"] = f"Bearer {tok}"
+        kwargs["headers"] = headers
+        return super().request(method, url, *args, **kwargs)
+
+
 @pytest.fixture()
 def client(tmp_path: Path, shared_engine: ReconciliationEngine) -> TestClient:
     app = create_app(state_db_path=tmp_path / "app_state.sqlite", engine=shared_engine)
-    return TestClient(app)
+    return _AutoSessionClient(app)
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +119,8 @@ def test_slice1_overview_pii_masking_and_cross_tenant_isolation(
 
     merchants = client.get("/api/merchants")
     assert merchants.status_code == 200
-    assert merchants.json()["count"] == 40
+    assert merchants.json()["count"] == 1
+    assert client.get("/api/demo/merchants").json()["count"] == 40
 
     ov = client.get("/api/merchants/MCH-018/overview")
     assert ov.status_code == 200
@@ -105,7 +131,7 @@ def test_slice1_overview_pii_masking_and_cross_tenant_isolation(
     assert cross.status_code == 404
 
     unknown_merchant = client.get("/api/merchants/MCH-999/overview")
-    assert unknown_merchant.status_code == 404
+    assert unknown_merchant.status_code in {403, 404}
 
     # Default PII masking on orders endpoint
     orders_resp = client.get("/api/merchants/MCH-018/orders?only_exceptions=true")

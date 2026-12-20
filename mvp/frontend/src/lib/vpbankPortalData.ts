@@ -56,9 +56,9 @@ export const DEMO_CASE_SHORTCUTS: DemoCaseShortcut[] = [
     tag: "Wait",
   },
   {
-    orderId: "ORD-00219",
-    merchantId: "MCH-015",
-    title: "Ca 4 · HKD gắn nhầm mã",
-    tag: "HKD",
+    orderId: "ORD-01801",
+    merchantId: "MCH-034",
+    title: "Ca 4 · Huỷ chưa hoàn P0",
+    tag: "L2",
   },
 ];

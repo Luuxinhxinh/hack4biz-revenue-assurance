@@ -1,14 +1,15 @@
-"""Core Revenue Assurance & Governance FastAPI routes (tenant-isolated, PDPL-masked)."""
+"""Core Revenue Assurance & Governance FastAPI routes (session-isolated, PDPL-masked)."""
 
 from __future__ import annotations
 
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from ..db import init_state_db
+from ..engine.params import list_rules_table
 from ..engine.reconciler import ReconciliationEngine
 from ..governance.approval import (
     approve_proposal,
@@ -16,8 +17,14 @@ from ..governance.approval import (
     list_audit_logs,
     list_proposals,
 )
-from ..governance.consent import grant_consent, require_financing_consent
+from ..governance.consent import get_latest_consent, grant_consent, require_financing_consent
 from ..governance.pii_masker import mask_order_payload
+from ..governance.session import (
+    SessionContext,
+    create_session_token,
+    current_session,
+    enforce_session_merchant,
+)
 from ..governance.tenant_guard import require_merchant, require_merchant_order
 
 router = APIRouter(tags=["core"])
@@ -66,14 +73,20 @@ def _mask_finding(engine: ReconciliationEngine, finding: dict[str, Any]) -> dict
     return mask_order_payload(finding, extra_pii_values=raw_pii)
 
 
+class CreateSessionRequest(BaseModel):
+    merchant_id: str | None = Field(default=None)
+    role: str = Field(default="owner", min_length=1)
+    display_name: str = Field(..., min_length=1)
+
+
 class CreateApprovalRequest(BaseModel):
     order_id: str = Field(..., min_length=1)
-    requested_by: str = Field(default="ops_analyst", min_length=1)
+    requested_by: str | None = Field(default=None)
     note: str = Field(default="")
 
 
 class ApproveProposalRequest(BaseModel):
-    approver_name: str = Field(..., min_length=1)
+    approver_name: str | None = Field(default=None)
     note: str = Field(default="")
 
 
@@ -83,7 +96,7 @@ class GrantConsentRequest(BaseModel):
         default="Share aggregated verified revenue metrics for financing review",
         min_length=1,
     )
-    granted_by: str = Field(..., min_length=1)
+    granted_by: str | None = Field(default=None)
 
 
 @router.get("/api/health")
@@ -91,29 +104,111 @@ def health_check() -> dict[str, str]:
     return {"status": "ok", "service": "revenue-assurance-core"}
 
 
-@router.get("/api/merchants")
-def get_merchants(engine: ReconciliationEngine = Depends(get_engine)) -> dict[str, Any]:
-    merchants = engine.list_merchants()
+@router.get("/api/rules")
+def get_rules() -> dict[str, Any]:
+    """R14: Expose all business parameters, thresholds, units, reasons, and sources."""
+    rules = list_rules_table()
+    return {"count": len(rules), "rules": rules}
+
+
+@router.get("/api/demo/merchants")
+def get_demo_merchant_catalog(
+    engine: ReconciliationEngine = Depends(get_engine),
+) -> dict[str, Any]:
+    """Public minimal catalog for the demo login screen (no financial or order data)."""
+    merchants = [
+        {
+            "merchant_id": m["merchant_id"],
+            "trade_name": m.get("trade_name") or m.get("legal_name") or m["merchant_id"],
+            "business_type": m.get("business_type"),
+            "size_band": m.get("size_band"),
+        }
+        for m in engine.list_merchants()
+    ]
     return {"count": len(merchants), "merchants": merchants}
+
+
+@router.post("/api/session")
+def post_create_session(
+    body: CreateSessionRequest,
+    engine: ReconciliationEngine = Depends(get_engine),
+) -> dict[str, Any]:
+    """R11: Issue an HMAC-signed demo session token locked to a single merchant_id + role."""
+    role = body.role.strip().lower()
+    if role in {"owner", "approver"}:
+        if not body.merchant_id:
+            raise HTTPException(status_code=400, detail="merchant_id is required for owner/approver.")
+        require_merchant(engine, body.merchant_id)
+    return create_session_token(
+        merchant_id=body.merchant_id,
+        role=role,
+        display_name=body.display_name,
+    )
+
+
+@router.get("/api/merchants")
+def get_merchants(
+    engine: ReconciliationEngine = Depends(get_engine),
+    conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
+) -> dict[str, Any]:
+    all_merchants = engine.list_merchants()
+    if session.role == "rm":
+        consented = [
+            m for m in all_merchants
+            if get_latest_consent(conn, m["merchant_id"], "financing_readiness") is not None
+        ]
+        return {"count": len(consented), "merchants": consented}
+    mine = [m for m in all_merchants if m["merchant_id"] == session.merchant_id]
+    return {"count": len(mine), "merchants": mine}
 
 
 @router.get("/api/merchants/{merchant_id}/overview")
 def get_overview(
     merchant_id: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
     engine: ReconciliationEngine = Depends(get_engine),
+    conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
-    return engine.get_merchant_overview(merchant_id)
+    return engine.get_merchant_overview(merchant_id, start_date=start_date, end_date=end_date)
+
+
+@router.get("/api/merchants/{merchant_id}/revenue-summary")
+def get_merchant_revenue_summary(
+    merchant_id: str,
+    start_date: str | None = Query(default=None, alias="from"),
+    end_date: str | None = Query(default=None, alias="to"),
+    engine: ReconciliationEngine = Depends(get_engine),
+    conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
+) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
+    require_merchant(engine, merchant_id)
+    return engine.get_revenue_summary(merchant_id, start_date=start_date, end_date=end_date)
 
 
 @router.get("/api/merchants/{merchant_id}/orders")
 def get_orders(
     merchant_id: str,
     only_exceptions: bool = False,
+    start_date: str | None = None,
+    end_date: str | None = None,
     engine: ReconciliationEngine = Depends(get_engine),
+    conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
-    rows = engine.list_merchant_orders(merchant_id, only_exceptions=only_exceptions)
+    rows = engine.list_merchant_orders(
+        merchant_id,
+        only_exceptions=only_exceptions,
+        start_date=start_date,
+        end_date=end_date,
+    )
     masked = [_mask_finding(engine, r) for r in rows]
     return {"merchant_id": merchant_id, "count": len(masked), "orders": masked}
 
@@ -123,7 +218,10 @@ def get_order_detail(
     merchant_id: str,
     order_id: str,
     engine: ReconciliationEngine = Depends(get_engine),
+    conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     finding = require_merchant_order(engine, merchant_id, order_id)
     return _mask_finding(engine, finding)
 
@@ -131,10 +229,15 @@ def get_order_detail(
 @router.get("/api/merchants/{merchant_id}/non-sales")
 def get_non_sales(
     merchant_id: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
     engine: ReconciliationEngine = Depends(get_engine),
+    conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
-    data = engine.get_merchant_non_sales(merchant_id)
+    data = engine.get_merchant_non_sales(merchant_id, start_date=start_date, end_date=end_date)
     return mask_order_payload(data)
 
 
@@ -144,10 +247,13 @@ def post_approval_proposal(
     body: CreateApprovalRequest,
     engine: ReconciliationEngine = Depends(get_engine),
     conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     finding = require_merchant_order(engine, merchant_id, body.order_id)
     masked = _mask_finding(engine, finding)
-    return create_proposal(conn, masked, requested_by=body.requested_by, note=body.note)
+    actor = (body.requested_by or "").strip() or session.display_name
+    return create_proposal(conn, masked, requested_by=actor, note=body.note)
 
 
 @router.get("/api/merchants/{merchant_id}/approvals")
@@ -155,7 +261,9 @@ def get_approval_proposals(
     merchant_id: str,
     engine: ReconciliationEngine = Depends(get_engine),
     conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
     proposals = list_proposals(conn, merchant_id)
     return {"merchant_id": merchant_id, "count": len(proposals), "proposals": proposals}
@@ -168,13 +276,16 @@ def post_approve_proposal(
     body: ApproveProposalRequest,
     engine: ReconciliationEngine = Depends(get_engine),
     conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
+    # R11: approver identity comes strictly from the authenticated session display_name
     return approve_proposal(
         conn,
         merchant_id=merchant_id,
         proposal_id=proposal_id,
-        approver_name=body.approver_name,
+        approver_name=session.display_name,
         note=body.note,
     )
 
@@ -185,14 +296,17 @@ def post_merchant_consent(
     body: GrantConsentRequest,
     engine: ReconciliationEngine = Depends(get_engine),
     conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
+    actor = (body.granted_by or "").strip() or session.display_name
     return grant_consent(
         conn,
         merchant_id=merchant_id,
         scope=body.scope,
         purpose=body.purpose,
-        granted_by=body.granted_by,
+        granted_by=actor,
     )
 
 
@@ -201,7 +315,9 @@ def get_financing_readiness(
     merchant_id: str,
     engine: ReconciliationEngine = Depends(get_engine),
     conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=True)
     merchant = require_merchant(engine, merchant_id)
     consent = require_financing_consent(conn, merchant_id)
     overview = engine.get_merchant_overview(merchant_id)
@@ -237,7 +353,9 @@ def get_merchant_audit(
     merchant_id: str,
     engine: ReconciliationEngine = Depends(get_engine),
     conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
 ) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
     logs = list_audit_logs(conn, merchant_id)
     return {"merchant_id": merchant_id, "count": len(logs), "audit_logs": logs}

@@ -6,6 +6,7 @@ from datetime import date
 from typing import Any
 
 from .calendar import count_business_days_between
+from .params import get_param
 from .reconciler import ReconciliationEngine
 
 SNAPSHOT_SOURCE = "dataset/docs/vpbank-merchant-services-snapshot.md (read 2026-12-07)"
@@ -110,12 +111,28 @@ def _compute_channel_metrics(orders: list[dict[str, Any]]) -> list[dict[str, Any
     return metrics
 
 
+def _is_systemic_issue(m: dict[str, Any]) -> bool:
+    min_sample = int(get_param("channel_min_sample_orders"))
+    min_err_orders = int(get_param("channel_min_error_orders"))
+    min_err_rate = float(get_param("channel_change_error_rate_pct"))
+    orders_cnt = m["orders"]
+    exc_cnt = m["exception_orders"]
+    exc_rate_pct = (exc_cnt / orders_cnt * 100) if orders_cnt else 0.0
+    cod_overdue = m["root_cause_counts"].get("COD_NOT_REMITTED", 0)
+    if orders_cnt < min_sample:
+        return False
+    if cod_overdue >= min_err_orders:
+        return True
+    return exc_cnt >= min_err_orders and exc_rate_pct >= min_err_rate
+
+
 def _build_recommendations(
     merchant: dict[str, Any],
     metrics: list[dict[str, Any]],
     language: str,
 ) -> list[dict[str, Any]]:
     recs: list[dict[str, Any]] = []
+    min_sample = int(get_param("channel_min_sample_orders"))
     has_vietqr = any(m["method_code"] == "VIETQR" for m in metrics)
 
     for m in metrics:
@@ -126,6 +143,7 @@ def _build_recommendations(
         exc_rate = (m["exception_orders"] / m["orders"]) if m["orders"] else 0.0
         pos_exp = m["positive_exposure_vnd"]
         excess_exp = m["excess_customer_money_vnd"]
+        systemic = _is_systemic_issue(m)
 
         if ch in MARKETPLACE_CHANNELS:
             action = "KEEP"
@@ -144,80 +162,92 @@ def _build_recommendations(
                     f"thay vì cắt kênh."
                 )
 
+        elif m["orders"] < min_sample:
+            action = "MONITOR"
+            if language == "en":
+                rationale = (
+                    f"Monitor {ch}/{prov} ({meth}): only {m['orders']} order(s) (< {min_sample} minimum sample). "
+                    f"Handle any single-order issue at order level; insufficient volume to switch or drop provider."
+                )
+            else:
+                rationale = (
+                    f"Theo dõi {ch}/{prov} ({meth}): mới có {m['orders']} đơn (< ngưỡng mẫu {min_sample} đơn). "
+                    f"Xử lý lỗi (nếu có) ở cấp đơn; chưa đủ dữ liệu để đề xuất đổi hoặc ngừng đối tác."
+                )
+
         elif meth == "COD":
-            if pos_exp > 0 or "COD_NOT_REMITTED" in rcs:
+            if systemic and (pos_exp > 0 or "COD_NOT_REMITTED" in rcs):
                 action = "DROP" if exc_rate >= 0.4 else "CHANGE_PROVIDER"
                 if language == "en":
                     rationale = (
-                        f"High counterparty risk on {prov} COD: {m['exception_orders']}/{m['orders']} exceptions "
+                        f"Systemic counterparty risk on {prov} COD: {m['exception_orders']}/{m['orders']} exceptions "
                         f"with {pos_exp:,} VND overdue exposure and {m['effective_fee_pct']}% effective fee "
                         f"(7 BD SLA, unlicensed carrier). Shift eligible buyers to prepaid QR/online rails or switch carrier."
                     )
                 else:
                     rationale = (
-                        f"Rủi ro đối tác cao trên COD {prov}: {m['exception_orders']}/{m['orders']} đơn lỗi, "
+                        f"Rủi ro đối tác mang tính hệ thống trên COD {prov}: {m['exception_orders']}/{m['orders']} đơn lỗi, "
                         f"đang kẹt {pos_exp:,}đ quá hạn với phí hiệu dụng {m['effective_fee_pct']}% "
-                        f"(SLA 7 ngày làm việc, hãng vận chuyển không phải trung gian thanh toán có giấy phép). "
-                        f"Nên chuyển khách sang trả trước QR/cổng online hoặc đổi hãng vận chuyển."
+                        f"(SLA 7 ngày LV). Nên chuyển khách sang trả trước QR/cổng online hoặc đổi hãng vận chuyển."
                     )
             else:
                 action = "KEEP"
                 if language == "en":
                     rationale = (
-                        f"Keep {prov} COD cautiously ({m['orders']} orders, 0 overdue exceptions), "
-                        f"but monitor its 7 BD settlement cycle and incentivize prepaid VietQR."
+                        f"Keep {prov} COD cautiously ({m['orders']} orders, {m['exception_orders']} exception(s) below systemic threshold); "
+                        f"handle single-order claims individually and incentivize prepaid VietQR."
                     )
                 else:
                     rationale = (
-                        f"Tạm giữ COD {prov} ({m['orders']} đơn, chưa phát sinh quá hạn), "
-                        f"nhưng cần theo dõi chu kỳ 7 ngày làm việc và khuyến khích khách thanh toán trả trước VietQR."
+                        f"Tạm giữ COD {prov} ({m['orders']} đơn, {m['exception_orders']} đơn lỗi — chưa tới ngưỡng hệ thống); "
+                        f"xử lý khiếu nại ở cấp đơn lẻ và khuyến khích khách trả trước VietQR."
                     )
 
         elif meth in {"VIETQR", "TRANSFER"}:
-            if rcs & {"ORDER_MAPPING_ERROR", "TRANSFER_UNMATCHED"}:
+            if systemic and (rcs & {"ORDER_MAPPING_ERROR", "TRANSFER_UNMATCHED"}):
                 action = "CHANGE_PROVIDER"
                 if language == "en":
                     rationale = (
-                        f"{ch}/{prov} has 0% sandbox fee but suffered {', '.join(sorted(rcs))}. "
+                        f"{ch}/{prov} has {m['exception_orders']}/{m['orders']} exceptions ({', '.join(sorted(rcs))}). "
                         f"Upgrade from static QR/manual transfer to per-order dynamic QR / Virtual Account for automatic matching."
                     )
                 else:
                     rationale = (
-                        f"Kênh {ch}/{prov} có phí 0% trong sandbox nhưng phát sinh {', '.join(sorted(rcs))}. "
-                        f"Nên nâng cấp từ QR tĩnh/chuyển khoản thủ công sang QR động theo từng đơn hoặc tài khoản định danh để tự khớp khi tiền về."
+                        f"Kênh {ch}/{prov} có {m['exception_orders']}/{m['orders']} đơn lỗi ({', '.join(sorted(rcs))}). "
+                        f"Nên nâng cấp từ QR tĩnh/chuyển khoản thủ công sang QR động theo từng đơn hoặc tài khoản định danh."
                     )
             else:
                 action = "KEEP"
                 if language == "en":
                     rationale = (
                         f"Keep {ch}/{prov}: {m['match_rate_pct']}% match rate, {m['effective_fee_pct']}% effective fee, "
-                        f"and fast settlement ({m['avg_settlement_speed_bd']} BD)."
+                        f"and fast settlement ({m['avg_settlement_speed_bd']} BD). Any single mismatch is handled at order level."
                     )
                 else:
                     rationale = (
                         f"Giữ kênh {ch}/{prov}: tỷ lệ khớp {m['match_rate_pct']}%, phí hiệu dụng {m['effective_fee_pct']}%, "
-                        f"tiền về nhanh ({m['avg_settlement_speed_bd']} ngày làm việc)."
+                        f"tiền về nhanh ({m['avg_settlement_speed_bd']} ngày LV). Sự cố đơn lẻ xử lý trực tiếp tại đơn."
                     )
 
         elif meth == "CASH":
-            if "CASH_DRAWER_SHORT" in rcs:
+            if systemic and "CASH_DRAWER_SHORT" in rcs:
                 action = "DROP"
                 if language == "en":
                     rationale = (
-                        f"Cash drawer shortage detected ({pos_exp:,} VND across {m['orders']} cash orders). "
-                        f"Reduce cash handling by steering walk-in customers to dynamic QR to eliminate till variance."
+                        f"Recurring cash drawer shortage ({pos_exp:,} VND across {m['orders']} cash orders). "
+                        f"Steer walk-in customers to dynamic QR to eliminate till variance."
                     )
                 else:
                     rationale = (
-                        f"Phát hiện thiếu quỹ tiền mặt ({pos_exp:,}đ trên {m['orders']} đơn tiền mặt). "
-                        f"Nên giảm tỷ trọng tiền mặt, hướng khách tại quầy sang QR động để triệt tiêu lệch két."
+                        f"Thiếu quỹ tiền mặt lặp lại ({pos_exp:,}đ trên {m['orders']} đơn). "
+                        f"Nên giảm tiền mặt, hướng khách tại quầy sang QR động."
                     )
             else:
                 action = "KEEP"
                 if language == "en":
-                    rationale = f"Keep walk-in CASH ({m['orders']} orders, 0 till variance) while encouraging digital QR."
+                    rationale = f"Keep walk-in CASH ({m['orders']} orders) while encouraging digital QR for cleaner tracking."
                 else:
-                    rationale = f"Giữ tiền mặt tại quầy ({m['orders']} đơn, không lệch quỹ) song song khuyến khích QR."
+                    rationale = f"Giữ tiền mặt tại quầy ({m['orders']} đơn) song song khuyến khích QR động."
 
         elif meth in {"CARD", "EWALLET", "QR_GATEWAY"}:
             severe_codes = {
@@ -229,17 +259,17 @@ def _build_recommendations(
                 "SHIPPING_OMITTED",
                 "PROVIDER_HOLD",
             }
-            if rcs & severe_codes:
+            if systemic and (rcs & severe_codes):
                 action = "CHANGE_PROVIDER"
                 if language == "en":
                     rationale = (
-                        f"Review/switch {ch}/{prov} ({meth}): {m['exception_orders']}/{m['orders']} exceptions "
+                        f"Systemic issues on {ch}/{prov} ({meth}): {m['exception_orders']}/{m['orders']} exceptions "
                         f"({', '.join(sorted(rcs))}), effective fee {m['effective_fee_pct']}%, "
                         f"at-risk exposure {pos_exp:,} VND, excess customer money {excess_exp:,} VND."
                     )
                 else:
                     rationale = (
-                        f"Cần rà soát/đổi nhà cung cấp {ch}/{prov} ({meth}): {m['exception_orders']}/{m['orders']} đơn lỗi "
+                        f"Lỗi hệ thống trên {ch}/{prov} ({meth}): {m['exception_orders']}/{m['orders']} đơn lỗi "
                         f"({', '.join(sorted(rcs))}), phí hiệu dụng {m['effective_fee_pct']}%, "
                         f"tiền rủi ro {pos_exp:,}đ, tiền khách giữ thừa {excess_exp:,}đ."
                     )
@@ -248,16 +278,16 @@ def _build_recommendations(
                 if language == "en":
                     rationale = (
                         f"Keep {ch}/{prov} ({m['match_rate_pct']}% match rate, {m['effective_fee_pct']}% effective fee); "
-                        f"resolve any bookkeeping-only accrual items ({', '.join(sorted(rcs)) or 'none'})."
+                        f"isolated incidents ({m['exception_orders']} order(s)) should be claimed/resolved individually."
                     )
                 else:
                     rationale = (
-                        f"Giữ {ch}/{prov} (tỷ lệ khớp {m['match_rate_pct']}%, phí hiệu dụng {m['effective_fee_pct']}%); "
-                        f"chỉ cần cập nhật hạch toán sổ sách nếu có ({', '.join(sorted(rcs)) or 'không có lỗi'})."
+                        f"Giữ {ch}/{prov} (khớp {m['match_rate_pct']}%, phí {m['effective_fee_pct']}%); "
+                        f"sự cố đơn lẻ ({m['exception_orders']} đơn) xử lý khiếu nại/hạch toán ở cấp đơn."
                     )
 
         else:
-            action = "CHANGE_PROVIDER"
+            action = "KEEP"
             if language == "en":
                 rationale = (
                     f"Unassigned payment reference on {ch} ({', '.join(sorted(rcs)) or 'mapping gap'}); "
@@ -480,18 +510,136 @@ def _build_vpbank_alternatives(
     return alternatives
 
 
+def _rank_collection_options(metrics: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Transparent scoring table across payment rails using sandbox measurements only (R12)."""
+    min_sample = int(get_param("channel_min_sample_orders"))
+    ranked: list[dict[str, Any]] = []
+    for m in metrics:
+        fee = float(m["effective_fee_pct"])
+        speed = float(m["avg_settlement_speed_bd"])
+        err_rate = ((m["exception_orders"] / m["orders"]) * 100) if m["orders"] else 0.0
+        risk = int(m["positive_exposure_vnd"])
+        # Higher score is better (max 100)
+        fee_score = max(0.0, 35.0 - fee * 1.4)
+        speed_score = max(0.0, 25.0 - speed * 2.5)
+        match_score = max(0.0, 30.0 - err_rate * 0.6)
+        risk_score = 10.0 if risk == 0 else max(0.0, 10.0 - risk / 200_000.0)
+        total = round(fee_score + speed_score + match_score + risk_score, 1)
+        ranked.append({
+            "channel_code": m["channel_code"],
+            "provider_code": m["provider_code"],
+            "method_code": m["method_code"],
+            "orders": m["orders"],
+            "eligible": m["orders"] >= min_sample,
+            "effective_fee_pct": fee,
+            "avg_settlement_speed_bd": speed,
+            "error_rate_pct": round(err_rate, 1),
+            "at_risk_vnd": risk,
+            "score_breakdown": {
+                "fee": round(fee_score, 1),
+                "speed": round(speed_score, 1),
+                "reliability": round(match_score, 1),
+                "exposure": round(risk_score, 1),
+            },
+            "total_score": total,
+        })
+    ranked.sort(key=lambda x: (-int(x["eligible"]), -x["total_score"], -x["orders"]))
+    for i, item in enumerate(ranked, start=1):
+        item["rank"] = i
+    return ranked
+
+
+def _build_headline(
+    metrics: list[dict[str, Any]],
+    recommendations: list[dict[str, Any]],
+    language: str,
+) -> dict[str, Any]:
+    """Produce exactly ONE decisive headline recommendation per merchant with numbers (R12)."""
+    marketplaces = [m for m in metrics if m["channel_code"] in MARKETPLACE_CHANNELS]
+    cod_rails = [m for m in metrics if m["method_code"] == "COD"]
+    cod_overdue = sum(m["positive_exposure_vnd"] for m in cod_rails)
+    actionable_changes = [
+        r for r in recommendations if r["action"] in {"CHANGE_PROVIDER", "DROP"}
+    ]
+    if cod_rails and cod_overdue > 0:
+        avg_cod_speed = round(
+            sum(m["avg_settlement_speed_bd"] for m in cod_rails) / len(cod_rails), 1
+        )
+        mp_note_vi = f"Giữ {len(marketplaces)} kênh sàn; " if marketplaces else ""
+        mp_note_en = f"Keep {len(marketplaces)} marketplace channel(s); " if marketplaces else ""
+        text = (
+            f"{mp_note_en}shift web/COD orders toward prepaid VietQR because COD settles slowly "
+            f"({avg_cod_speed} BD) with {cod_overdue:,} VND overdue at risk."
+            if language == "en"
+            else f"{mp_note_vi}ưu tiên chuyển đơn COD sang trả trước (VietQR) vì COD về chậm "
+            f"({avg_cod_speed} ngày LV) và đang kẹt {cod_overdue:,}đ quá hạn."
+        )
+        return {"primary_action": "SHIFT_TO_PREPAID", "text": text}
+
+    if actionable_changes:
+        top = actionable_changes[0]
+        text = (
+            f"Prioritize switching {top['channel_code']}/{top['provider_code']} ({top['method_code']}) "
+            f"due to recurring errors ({top['match_rate_pct']}% match rate, {top['open_exposure_vnd']:,} VND open)."
+            if language == "en"
+            else f"Ưu tiên đổi đối tác kênh {top['channel_code']}/{top['provider_code']} ({top['method_code']}) "
+            f"do lỗi lặp lại (khớp {top['match_rate_pct']}%, chênh lệch mở {top['open_exposure_vnd']:,}đ)."
+        )
+        return {"primary_action": top["action"], "text": text}
+
+    has_qr = any(m["method_code"] == "VIETQR" for m in metrics)
+    if not has_qr:
+        text = (
+            "Keep active channels (no systemic provider issue) and add dynamic VietQR for faster auto-reconciliation."
+            if language == "en"
+            else "Giữ nguyên các kênh hiện tại (chưa có lỗi hệ thống) và bổ sung VietQR động để tự động đối soát nhanh hơn."
+        )
+        return {"primary_action": "ADD", "text": text}
+
+    text = (
+        "Keep the current channel mix (no systemic provider error above threshold); handle isolated cases at order level."
+        if language == "en"
+        else "Giữ nguyên cấu hình kênh hiện tại (không có kênh nào vượt ngưỡng lỗi hệ thống); xử lý các đơn lẻ trực tiếp tại từng đơn."
+    )
+    return {"primary_action": "KEEP", "text": text}
+
+
 def analyze_merchant_channels(
     engine: ReconciliationEngine,
     merchant_id: str,
     language: str = "vi",
 ) -> dict[str, Any]:
-    """Build deterministic channel performance report, recommendations, and §6.3 VPBank alternatives."""
+    """Build deterministic channel performance report, ranked options, single headline, and §6.3 VPBank breakeven."""
     lang = normalize_language(language)
     merchant = engine.matched["merchants_by_id"][merchant_id]
     orders = engine.list_merchant_orders(merchant_id, only_exceptions=False)
     metrics = _compute_channel_metrics(orders)
     recommendations = _build_recommendations(merchant, metrics, lang)
+    ranked_options = _rank_collection_options(metrics)
+    headline = _build_headline(metrics, recommendations, lang)
     vpbank_alternatives = _build_vpbank_alternatives(merchant, metrics, lang)
+
+    # R12: attach numeric breakeven compared with the top eligible non-VPBank option
+    non_mp_ranked = [r for r in ranked_options if r["channel_code"] not in MARKETPLACE_CHANNELS]
+    top_choice = (non_mp_ranked[0] if non_mp_ranked else (ranked_options[0] if ranked_options else None))
+    for alt in vpbank_alternatives:
+        if top_choice:
+            fee_limit = top_choice["effective_fee_pct"]
+            sla_limit = top_choice["avg_settlement_speed_bd"]
+            alt["top_non_vpbank_choice"] = (
+                f"{top_choice['channel_code']}/{top_choice['provider_code']} ({top_choice['method_code']})"
+            )
+            alt["top_choice_fee_pct"] = fee_limit
+            alt["top_choice_sla_bd"] = sla_limit
+            alt["vpbank_fee_pct"] = None
+            alt["vpbank_sla_bd"] = None
+            alt["breakeven_text"] = (
+                f"VPBank {alt['vpbank_product']} beats {alt['top_non_vpbank_choice']} if published fee <= {fee_limit}% and settlement <= {sla_limit} BD [Illustrative Assumption]."
+                if lang == "en"
+                else f"VPBank {alt['vpbank_product']} tốt hơn {alt['top_non_vpbank_choice']} nếu biểu phí công bố <= {fee_limit}% và tiền về <= {sla_limit} ngày LV [Giả định — chưa có biểu phí VPBank]."
+            )
+        else:
+            alt["breakeven_text"] = ""
 
     return {
         "merchant_id": merchant_id,
@@ -500,6 +648,8 @@ def analyze_merchant_channels(
         "size_band": merchant.get("size_band"),
         "current_bank": merchant.get("bank_name"),
         "language": lang,
+        "headline": headline,
+        "ranked_options": ranked_options,
         "channel_metrics": metrics,
         "recommendations": recommendations,
         "vpbank_alternatives": vpbank_alternatives,

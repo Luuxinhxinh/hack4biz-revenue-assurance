@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { OrderFinding, PriorityTier } from "@/lib/types";
 
 const vndFormatter = new Intl.NumberFormat("vi-VN");
@@ -21,7 +21,7 @@ const QUICK_JUMP_DEMOS = [
   { orderId: "ORD-00047", merchantId: "MCH-018", label: "ORD-00047 (COD J&T)" },
   { orderId: "ORD-00373", merchantId: "MCH-011", label: "ORD-00373 (Trừ 2 lần P0)" },
   { orderId: "ORD-02186", merchantId: "MCH-018", label: "ORD-02186 (Đang chờ)" },
-  { orderId: "ORD-00219", merchantId: "MCH-015", label: "ORD-00219 (Gắn nhầm mã HKD)" },
+  { orderId: "ORD-01801", merchantId: "MCH-034", label: "ORD-01801 (Huỷ chưa hoàn P0)" },
 ];
 
 const ROOT_CAUSE_LABELS: Record<string, string> = {
@@ -45,6 +45,37 @@ const ROOT_CAUSE_LABELS: Record<string, string> = {
   CASH_DRAWER_SHORT: "Tiền mặt cuối ca bị thiếu",
   WITHHOLDING_NOT_ACCRUED: "Chưa ghi khoản khấu trừ trên payout",
   PAYOUT_NETTING: "Bị phạt payout dù giao đúng hạn",
+};
+
+const PRIORITY_META: { tier: PriorityTier; short: string; desc: string }[] = [
+  {
+    tier: "P0",
+    short: "Tiền khách hàng",
+    desc: "Ưu tiên số 1: giữ thừa tiền khách (trừ 2 lần, đơn hủy chưa hoàn)",
+  },
+  {
+    tier: "P1",
+    short: "Nguy cơ mất / chưa khớp",
+    desc: "COD quá hạn, payout chậm, gắn nhầm mã hoặc chuyển khoản lệch mã",
+  },
+  {
+    tier: "P2",
+    short: "Đã trừ / thiếu quỹ",
+    desc: "Khoản đã ghi nhận thất thoát thực tế (tranh chấp thẻ, thiếu két)",
+  },
+  {
+    tier: "P3",
+    short: "Chỉ sai sổ sách",
+    desc: "Tiền thực tế đã về đủ, chỉ cần điều chỉnh hạch toán",
+  },
+];
+
+const PRIORITY_TOOLTIPS: Record<PriorityTier, string> = {
+  P0: "P0 · Tiền khách hàng (ưu tiên xử lý trước tiên)",
+  P1: "P1 · Tiền đang có nguy cơ mất hoặc chưa khớp đối tác",
+  P2: "P2 · Khoản đã bị trừ / thiếu quỹ thực tế",
+  P3: "P3 · Chỉ sai ở sổ sách kế toán (tiền đã về đủ)",
+  NONE: "NONE · Đang chờ tiền về (IN_TRANSIT) hoặc đã khớp hoàn toàn",
 };
 
 function priorityBadgeClass(tier: PriorityTier): string {
@@ -80,10 +111,95 @@ export default function TriageQueue({
   hideDemoBar = false,
 }: TriageQueueProps) {
   const [showAllRows, setShowAllRows] = useState(!compact);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [selectedClusterKey, setSelectedClusterKey] = useState<string | null>(
+    null
+  );
+  const [copiedClusterKey, setCopiedClusterKey] = useState<string | null>(null);
 
   useEffect(() => {
     setShowAllRows(!compact);
   }, [compact]);
+
+  const batchClusters = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        provider: string;
+        rootCause: string;
+        orders: OrderFinding[];
+        totalAmountVnd: number;
+        requiresL2: boolean;
+      }
+    >();
+
+    for (const o of orders) {
+      if (
+        !o.is_exception ||
+        o.root_cause_code === "IN_TRANSIT" ||
+        o.root_cause_code === "NONE"
+      ) {
+        continue;
+      }
+      const provider = o.provider_code || o.channel_code || "KHAC";
+      const key = `${provider}|${o.root_cause_code}`;
+      const existing = groups.get(key);
+      const amt = Math.abs(o.action_amount_vnd || o.open_exposure_vnd || 0);
+      if (!existing) {
+        groups.set(key, {
+          key,
+          provider,
+          rootCause: o.root_cause_code,
+          orders: [o],
+          totalAmountVnd: amt,
+          requiresL2: Boolean(o.requires_dual_approval || o.modifies_books),
+        });
+      } else {
+        existing.orders.push(o);
+        existing.totalAmountVnd += amt;
+        if (o.requires_dual_approval || o.modifies_books) {
+          existing.requiresL2 = true;
+        }
+      }
+    }
+
+    return Array.from(groups.values())
+      .map((g) => ({
+        ...g,
+        requiresL2: g.requiresL2 || g.totalAmountVnd > 1_000_000,
+      }))
+      .sort(
+        (a, b) =>
+          b.orders.length - a.orders.length ||
+          b.totalAmountVnd - a.totalAmountVnd
+      );
+  }, [orders]);
+
+  const buildBatchDraftText = (cluster: (typeof batchClusters)[number]) => {
+    const tier = cluster.requiresL2 ? "L2_MAKER_CHECKER" : "L1_SINGLE";
+    const orderLines = cluster.orders
+      .map((o) => {
+        const refs = [
+          o.audit_ids.contract_id,
+          ...o.audit_ids.payment_ids.slice(0, 1),
+          ...o.audit_ids.shipment_ids.slice(0, 1),
+        ]
+          .filter(Boolean)
+          .join(", ");
+        return `  - ${o.order_id} (${formatVnd(Math.abs(o.action_amount_vnd || o.open_exposure_vnd))}) · Chứng từ: ${refs || "—"}`;
+      })
+      .join("\n");
+
+    return (
+      `[PROPOSAL_ONLY — CHỜ DUYỆT ${tier}]\n` +
+      `Tiêu đề: Hồ sơ khiếu nại / xử lý gộp ${cluster.orders.length} đơn (${cluster.provider} · ${ROOT_CAUSE_LABELS[cluster.rootCause] ?? cluster.rootCause})\n` +
+      `Tổng số tiền đề xuất: ${formatVnd(cluster.totalAmountVnd)}\n` +
+      `Bảo mật PDPL (Luật 91/2025/QH15): Đã ẩn toàn bộ PII người mua ([MASKED_BUYER], [MASKED_PHONE]).\n` +
+      `Danh sách đơn gộp (đã loại trừ đơn IN_TRANSIT):\n${orderLines}\n` +
+      `Ghi chú kiểm soát: Hệ thống chỉ tạo bản nháp gộp — yêu cầu ${cluster.requiresL2 ? "2 người khác nhau (Maker-Checker)" : "1 người có tên"} xác nhận trước khi gửi/hạch toán.`
+    );
+  };
 
   const sortedOrders = [...orders].sort((a, b) => {
     const tierDiff =
@@ -107,34 +223,68 @@ export default function TriageQueue({
           </h2>
         </div>
 
-        <div
-          className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5"
-          role="group"
-          aria-label="Lọc đơn hàng"
-        >
-          <button
-            type="button"
-            onClick={() => onToggleOnlyExceptions(true)}
-            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-              onlyExceptions
-                ? "bg-[#008446] text-white"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
+        <div className="flex flex-wrap items-center gap-2">
+          {batchClusters.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setBatchOpen(true);
+                setSelectedClusterKey(batchClusters[0]?.key ?? null);
+              }}
+              className="rounded-lg border border-[#008446]/40 bg-[#e6f4ec] px-3 py-1.5 text-xs font-semibold text-[#006837] transition-colors hover:bg-[#008446] hover:text-white"
+            >
+              Khiếu nại gộp ({batchClusters.length} nhóm)
+            </button>
+          )}
+
+          <div
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+            role="group"
+            aria-label="Lọc đơn hàng"
           >
-            Chỉ đơn có lỗi
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleOnlyExceptions(false)}
-            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-              !onlyExceptions
-                ? "bg-[#008446] text-white"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Tất cả đơn
-          </button>
+            <button
+              type="button"
+              onClick={() => onToggleOnlyExceptions(true)}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                onlyExceptions
+                  ? "bg-[#008446] text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Chỉ đơn có lỗi
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleOnlyExceptions(false)}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                !onlyExceptions
+                  ? "bg-[#008446] text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Tất cả đơn
+            </button>
+          </div>
         </div>
+      </div>
+
+      {/* Priority Scale Legend (User-friendly explanation of P0–P3) */}
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2 text-[11px] text-slate-600">
+        <span className="font-semibold text-slate-700">Thang mức độ:</span>
+        {PRIORITY_META.map((item) => (
+          <span
+            key={item.tier}
+            title={item.desc}
+            className="inline-flex items-center gap-1.5"
+          >
+            <span
+              className={`rounded border px-1.5 py-0.2 text-[10px] font-bold ${priorityBadgeClass(item.tier)}`}
+            >
+              {item.tier}
+            </span>
+            <span>{item.short}</span>
+          </span>
+        ))}
       </div>
 
       {/* Subtle 1-line sample shortcuts (hidden when embedded in single-merchant portal) */}
@@ -186,7 +336,8 @@ export default function TriageQueue({
                   >
                     <td className="py-2.5 pr-3">
                       <span
-                        className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${priorityBadgeClass(o.priority_tier)}`}
+                        title={PRIORITY_TOOLTIPS[o.priority_tier] ?? o.priority_tier}
+                        className={`inline-flex cursor-help rounded border px-2 py-0.5 text-xs font-semibold ${priorityBadgeClass(o.priority_tier)}`}
                       >
                         {o.priority_tier}
                       </span>
@@ -260,6 +411,130 @@ export default function TriageQueue({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Batch Claim Modal */}
+      {batchOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Hồ sơ khiếu nại gộp theo nhóm lỗi"
+        >
+          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Khiếu nại / Xử lý gộp theo nhóm lỗi
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Tự động gom đơn cùng đối tác &amp; nguyên nhân (đã loại bỏ đơn
+                  IN_TRANSIT và che PII theo PDPL)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchOpen(false)}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              {batchClusters.map((cluster) => {
+                const isExpanded = selectedClusterKey === cluster.key;
+                const draftText = isExpanded ? buildBatchDraftText(cluster) : "";
+                return (
+                  <div
+                    key={cluster.key}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-slate-900">
+                            {cluster.provider}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-800">
+                            {ROOT_CAUSE_LABELS[cluster.rootCause] ??
+                              cluster.rootCause}
+                          </span>
+                          <span className="rounded-full bg-[#e6f4ec] px-2 py-0.5 text-[10px] font-semibold text-[#006837]">
+                            {cluster.orders.length} đơn
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              cluster.requiresL2
+                                ? "bg-amber-100 text-amber-900"
+                                : "bg-slate-200 text-slate-700"
+                            }`}
+                          >
+                            {cluster.requiresL2 ? "Duyệt L2 (2 người)" : "Duyệt L1"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-600 tabular-nums">
+                          Tổng tiền gộp:{" "}
+                          <strong className="text-slate-900">
+                            {formatVnd(cluster.totalAmountVnd)}
+                          </strong>{" "}
+                          · Mã đơn:{" "}
+                          {cluster.orders
+                            .slice(0, 4)
+                            .map((o) => o.order_id)
+                            .join(", ")}
+                          {cluster.orders.length > 4
+                            ? ` (+${cluster.orders.length - 4})`
+                            : ""}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedClusterKey(isExpanded ? null : cluster.key)
+                        }
+                        className="rounded-lg bg-[#008446] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#006837]"
+                      >
+                        {isExpanded ? "Thu gọn nháp" : "Soạn nháp gộp"}
+                      </button>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            Bản nháp PROPOSAL_ONLY (đã che PII)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(draftText);
+                                setCopiedClusterKey(cluster.key);
+                                setTimeout(() => setCopiedClusterKey(null), 2000);
+                              } catch {
+                                // ignore clipboard failure
+                              }
+                            }}
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            {copiedClusterKey === cluster.key
+                              ? "Đã copy!"
+                              : "Copy nháp gộp"}
+                          </button>
+                        </div>
+                        <pre className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-3 font-sans text-xs leading-relaxed text-slate-800">
+                          {draftText}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </section>
