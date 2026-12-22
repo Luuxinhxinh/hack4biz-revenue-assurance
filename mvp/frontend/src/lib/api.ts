@@ -1,8 +1,8 @@
 import type {
+  AgentReview,
   AiLanguage,
   ApprovalListResponse,
   ApprovalProposal,
-  ApproveProposalPayload,
   AuditListResponse,
   ConsentRecord,
   CopilotChatPayload,
@@ -115,6 +115,17 @@ export function investigateOrder(
   );
 }
 
+/** What the agent concluded about this order, or null if no AI run exists yet. */
+export async function getAgentReview(
+  merchantId: string,
+  orderId: string
+): Promise<AgentReview | null> {
+  const res = await request<{ agent_review: AgentReview | null }>(
+    `/api/merchants/${encodeURIComponent(merchantId)}/orders/${encodeURIComponent(orderId)}/investigations`
+  );
+  return res.agent_review ?? null;
+}
+
 export function listMerchants(): Promise<MerchantListResponse> {
   return request<MerchantListResponse>("/api/merchants");
 }
@@ -206,29 +217,66 @@ export function createApproval(
   );
 }
 
-export function approveProposal(
+/**
+ * Approve or reject as a named person: sign that person in, then use their token
+ * for this one call only. The shop owner's own session stays active in the app.
+ */
+async function decideAs(
+  decision: "approve" | "reject",
   merchantId: string,
   proposalId: string,
-  payload: ApproveProposalPayload
+  approverName: string,
+  note: string
 ): Promise<ApprovalProposal> {
+  const session = await createDemoSession({
+    merchant_id: merchantId,
+    role: "approver",
+    display_name: approverName,
+  });
   return request<ApprovalProposal>(
-    `/api/merchants/${encodeURIComponent(merchantId)}/approvals/${encodeURIComponent(proposalId)}/approve`,
+    `/api/merchants/${encodeURIComponent(merchantId)}/approvals/${encodeURIComponent(proposalId)}/${decision}`,
     {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ approver_name: approverName, note }),
+      headers: { Authorization: `Bearer ${session.token}` },
     }
   );
 }
 
-export function grantConsent(
+export function approveAs(
   merchantId: string,
-  payload: GrantConsentPayload
+  proposalId: string,
+  approverName: string,
+  note = ""
+): Promise<ApprovalProposal> {
+  return decideAs("approve", merchantId, proposalId, approverName, note);
+}
+
+export function rejectAs(
+  merchantId: string,
+  proposalId: string,
+  approverName: string,
+  reason: string
+): Promise<ApprovalProposal> {
+  return decideAs("reject", merchantId, proposalId, approverName, reason);
+}
+
+/** Record consent under the name of the owner who gives it: they sign in for this one call. */
+export async function grantConsent(
+  merchantId: string,
+  { granted_by, ...payload }: GrantConsentPayload
 ): Promise<ConsentRecord> {
+  const session = await createDemoSession({
+    merchant_id: merchantId,
+    role: "owner",
+    display_name: granted_by,
+  });
   return request<ConsentRecord>(
     `/api/merchants/${encodeURIComponent(merchantId)}/consent`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+      headers: { Authorization: `Bearer ${session.token}` },
     }
   );
 }

@@ -5,12 +5,14 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from ..engine.labels import CAUSE_LABELS_VI, date_vi, proposal_note_vi, vnd_vi
+
 
 def _summarize_result(tool_name: str, result: Any) -> str:
     if isinstance(result, dict) and result.get("error"):
         return f"Lỗi: {result['error']}"
     if tool_name == "get_order":
-        return f"{result.get('channel_code')} · {result.get('fulfillment_status')} · Khách trả {result.get('customer_payable_vnd', 0):,}đ"
+        return f"{result.get('channel_code')} · {result.get('fulfillment_status')} · Khách trả {vnd_vi(result.get('customer_payable_vnd', 0))}"
     if tool_name == "find_payments":
         pays = result.get("payments") or []
         return f"{len(pays)} giao dịch thanh toán"
@@ -29,11 +31,11 @@ def _summarize_result(tool_name: str, result: Any) -> str:
     if tool_name == "get_books":
         return f"AR mở: {(result.get('ar') or {}).get('open_ar_vnd', 0):,}đ"
     if tool_name == "compute_expected":
-        return f"Net hợp đồng: {result.get('contractual_net_vnd', 0):,}đ · Kỳ vọng: {result.get('expected_payout_date') or '—'}"
+        return f"Đáng lẽ nhận: {vnd_vi(result.get('contractual_net_vnd', 0))} · Kỳ vọng: {result.get('expected_payout_date') or '—'}"
     if tool_name == "check_sla":
         return f"Quá hạn: {result.get('is_overdue')} · Ân hạn: {result.get('grace_deadline_date') or '—'}"
     if tool_name == "schedule_recheck":
-        return f"Đã đặt lịch kiểm tra lại ngày {result.get('recheck_date')}"
+        return f"Đã ghi ngày cần xem lại: {date_vi(result.get('recheck_date'))}"
     if tool_name == "draft_action":
         return f"Đã lưu nháp đề xuất ({result.get('draft_id')})"
     return "OK"
@@ -116,7 +118,7 @@ def run_scripted_investigation(
             {
                 "code": "DUPLICATE_CAPTURE",
                 "verdict": "confirmed",
-                "reason": f"Ghi nhận 2 giao dịch thu tiền thành công; đang giữ thừa {abs(exposure):,}đ của khách.",
+                "reason": f"Ghi nhận 2 giao dịch thu tiền thành công; đang giữ thừa {vnd_vi(abs(exposure))} của khách.",
                 "evidence": evidence[:4],
             },
         ]
@@ -131,7 +133,7 @@ def run_scripted_investigation(
             {
                 "code": "COD_NOT_REMITTED",
                 "verdict": "confirmed",
-                "reason": f"Hãng vận chuyển đã giao và thu hộ COD nhưng chưa nộp về {exposure:,}đ.",
+                "reason": f"Hãng vận chuyển đã giao và thu hộ COD nhưng chưa nộp về {vnd_vi(exposure)}.",
                 "evidence": evidence[:4],
             },
         ]
@@ -181,15 +183,15 @@ def run_scripted_investigation(
         tool_outputs.append(sch)
         proposed_actions: list[dict[str, Any]] = []
         explanation_vi = (
-            f"Đơn {order_id} đang trong hạn thanh toán (chờ về dự kiến {engine_finding.get('expected_payout_date')}, "
-            f"ân hạn đến {recheck_date}). Chưa mất tiền — không cần tạo khiếu nại; đã hẹn kiểm tra lại."
+            f"Đơn {order_id} đang trong hạn thanh toán (dự kiến về {date_vi(engine_finding.get('expected_payout_date') or engine_finding.get('indicative_payout_date'))}, "
+            f"chậm nhất {date_vi(recheck_date)}). Chưa mất tiền, không cần tạo khiếu nại; nên xem lại sau ngày đó."
         )
     else:
         proposed_actions = [
             {
                 "type": "remediate_proposal",
                 "target": engine_finding.get("provider_code") or owner,
-                "text": engine_finding.get("proposed_action") or f"Lập đề xuất xử lý {rc} cho {order_id}.",
+                "text": proposal_note_vi(engine_finding),
             }
         ]
         t0 = time.perf_counter()
@@ -204,9 +206,11 @@ def run_scripted_investigation(
         tool_outputs.append(dr)
         net_val = int(engine_finding.get("contractual_net_vnd") or 0)
         settled_val = int(engine_finding.get("actual_settled_vnd") or 0)
+        label = CAUSE_LABELS_VI.get(rc, rc)
+        cause = label if label[:2].isupper() else label[:1].lower() + label[1:]
         explanation_vi = (
-            f"Đơn {order_id} xác nhận nguyên nhân {rc}. "
-            f"Thực nhận hợp đồng {net_val:,}đ, đã về {settled_val:,}đ, chênh lệch mở {exposure:,}đ. "
+            f"Đơn {order_id}: {cause}. "
+            f"Đáng lẽ nhận {vnd_vi(net_val)}, đã về {vnd_vi(settled_val)}, đang lệch {vnd_vi(exposure)}. "
             f"Chứng từ chính: {', '.join(evidence[:4])}."
         )
 

@@ -49,7 +49,7 @@ export default function WorkspaceSideRail({
             >
               &#8964;
             </span>
-            <span>Ngọc xinh iu</span>
+            <span>Trợ lý đối soát</span>
           </button>
           <span className="rounded-full bg-[#e6f4ec] px-2 py-0.5 text-[10px] font-semibold text-[#006837]">
             Ẩn PII
@@ -163,7 +163,7 @@ export default function WorkspaceSideRail({
             >
               &#8964;
             </span>
-            <span>Phiếu duyệt L1/L2 ({approvals.length})</span>
+            <span>Phiếu duyệt ({approvals.length})</span>
           </button>
           <button
             type="button"
@@ -176,7 +176,7 @@ export default function WorkspaceSideRail({
         {approvalsOpen && (
           <p className="pb-5 text-[12px] leading-relaxed text-[#748087]">
             {approvals.length === 0
-              ? "Chưa có đề xuất nào chờ duyệt. Mọi thay đổi sổ sách yêu cầu 2 người (Maker-Checker)."
+              ? "Chưa có đề xuất nào chờ duyệt. Mọi thay đổi sổ sách yêu cầu 2 người duyệt khác nhau."
               : `Đang có ${approvals.length} đề xuất trong nhật ký kiểm toán.`}
           </p>
         )}
@@ -187,7 +187,7 @@ export default function WorkspaceSideRail({
         <div className="flex h-[54px] items-center justify-between">
           <span className="flex items-center gap-2 text-[14px] font-bold text-[#354149]">
             <span className="text-xs text-[#008446]">&#8964;</span>
-            <span>Kênh thu &amp; VPBank</span>
+            <span>Kênh thu tiền</span>
           </span>
           <button
             type="button"

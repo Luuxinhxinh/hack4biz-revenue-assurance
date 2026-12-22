@@ -2,16 +2,28 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, getFinancingReadiness, grantConsent } from "@/lib/api";
-import type { FinancingReadinessResponse } from "@/lib/types";
+import type { FinancingReadinessResponse, VerifiedRevenueMetrics } from "@/lib/types";
+import { formatVnd } from "@/lib/vi";
 
-const vndFormatter = new Intl.NumberFormat("vi-VN");
 const pctFormatter = new Intl.NumberFormat("vi-VN", {
   minimumFractionDigits: 1,
   maximumFractionDigits: 2,
 });
 
-function formatVnd(value: number): string {
-  return `${vndFormatter.format(Math.round(value))} ₫`;
+/** Every excluded order is in exactly one step, so the list adds up to the last line. */
+function revenueSteps(m: VerifiedRevenueMetrics) {
+  const cut = m.excluded_from_verified_vnd;
+  return [
+    { label: `Tổng giá trị đơn (${m.total_orders} đơn)`, value: m.gross_gmv_vnd },
+    { label: "Trừ đơn hủy, đơn hoàn", value: -cut.cancelled_or_returned },
+    { label: "Trừ đơn chưa nhận được tiền", value: -cut.money_not_received },
+    { label: "Trừ đơn cần xác nhận lại", value: -cut.needs_confirmation },
+    {
+      label: `Doanh thu đã xác minh (${m.verified_orders} đơn)`,
+      value: m.verified_gmv_vnd,
+      total: true,
+    },
+  ];
 }
 
 export interface ConsentModalProps {
@@ -32,7 +44,6 @@ export default function ConsentModal({
   const [readiness, setReadiness] = useState<FinancingReadinessResponse | null>(
     null
   );
-  const [lockedMessage, setLockedMessage] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
   const [grantedBy, setGrantedBy] = useState("");
   const [loading, setLoading] = useState(false);
@@ -43,15 +54,13 @@ export default function ConsentModal({
     if (!merchantId) return;
     setLoading(true);
     setError(null);
-    setLockedMessage(null);
     try {
       const data = await getFinancingReadiness(merchantId);
       setReadiness(data);
     } catch (err: unknown) {
       setReadiness(null);
-      if (err instanceof ApiError && err.status === 403) {
-        setLockedMessage(err.detail);
-      } else {
+      // 403 only means the shop has not agreed yet: show the form, not an error.
+      if (!(err instanceof ApiError && err.status === 403)) {
         setError(
           err instanceof Error
             ? err.message
@@ -98,11 +107,11 @@ export default function ConsentModal({
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Cổng đồng ý của hộ kinh doanh (PDPL — Luật 91/2025/QH15)
+            Đồng ý chia sẻ số liệu để làm hồ sơ vay
           </h2>
           <p className="mt-1 text-xs text-slate-600">
-            Phạm vi: <code className="font-mono">financing_readiness</code> ·
-            Cam kết <strong>không kèm PII (zero-PII)</strong> của người mua.
+            Theo Luật Bảo vệ dữ liệu cá nhân 91/2025/QH15. Chỉ chia sẻ số liệu
+            tổng hợp, không kèm thông tin người mua.
           </p>
         </div>
         {!inline && (
@@ -136,7 +145,7 @@ export default function ConsentModal({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
             <div>
               <p className="font-semibold">
-                Đã cấp quyền đồng ý · {readiness.consent.status}
+                Shop đã đồng ý chia sẻ
               </p>
               <p className="mt-0.5">
                 Mã:{" "}
@@ -147,19 +156,37 @@ export default function ConsentModal({
               </p>
             </div>
             <span className="rounded-full bg-white px-2.5 py-0.5 font-medium text-emerald-800 border border-emerald-200">
-              {readiness.pii_included ? "Có PII" : "0 PII · An toàn"}
+              {readiness.pii_included
+                ? "Có thông tin người mua"
+                : "Không có thông tin người mua"}
             </span>
+          </div>
+
+          <div>
+            <ul
+              aria-label="Từ tổng giá trị đơn đến doanh thu đã xác minh"
+              className="divide-y divide-slate-100 rounded-lg border border-slate-200 text-sm"
+            >
+              {revenueSteps(readiness.verified_revenue_metrics).map((step) => (
+                <li
+                  key={step.label}
+                  className={`flex items-baseline justify-between gap-4 px-4 py-2.5 ${
+                    step.total ? "bg-[#e6f4ec]/60 font-bold text-[#006837]" : "text-slate-700"
+                  }`}
+                >
+                  <span>{step.label}</span>
+                  <span className="shrink-0 tabular-nums">{formatVnd(step.value)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-slate-500">
+              Chỉ tính đơn đã giao, khách đã trả đủ, tiền đã nhận và không còn tranh chấp.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-lg border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-500">GMV đã xác minh</p>
-              <p className="mt-1 text-base font-bold tabular-nums text-slate-900">
-                {formatVnd(readiness.verified_revenue_metrics.verified_gmv_vnd)}
-              </p>
-            </div>
-            <div className="rounded-lg border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-500">Thực nhận hợp đồng</p>
+              <p className="text-xs text-slate-500">Thực nhận theo hợp đồng của các đơn này</p>
               <p className="mt-1 text-base font-bold tabular-nums text-[#006837]">
                 {formatVnd(
                   readiness.verified_revenue_metrics
@@ -168,7 +195,7 @@ export default function ConsentModal({
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-500">Đã về tài khoản</p>
+              <p className="text-xs text-slate-500">Đã nhận từ các đơn này</p>
               <p className="mt-1 text-base font-bold tabular-nums text-slate-900">
                 {formatVnd(
                   readiness.verified_revenue_metrics.verified_settled_vnd
@@ -176,7 +203,7 @@ export default function ConsentModal({
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-500">Tỷ lệ khớp</p>
+              <p className="text-xs text-slate-500">Tỷ lệ khớp (mọi đơn)</p>
               <p className="mt-1 text-base font-bold tabular-nums text-[#008446]">
                 {pctFormatter.format(
                   readiness.verified_revenue_metrics.match_rate_pct
@@ -185,16 +212,24 @@ export default function ConsentModal({
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 p-3.5">
-              <p className="text-xs text-slate-500">Chênh lệch đang mở</p>
+              <p className="text-xs text-slate-500">Tiền shop chưa nhận đủ</p>
               <p className="mt-1 text-base font-bold tabular-nums text-amber-700">
                 {formatVnd(
-                  readiness.verified_revenue_metrics.open_exposure_vnd
+                  readiness.verified_revenue_metrics.at_risk_vnd
+                )}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 p-3.5">
+              <p className="text-xs text-slate-500">Tiền của khách cần hoàn</p>
+              <p className="mt-1 text-base font-bold tabular-nums text-red-700">
+                {formatVnd(
+                  readiness.verified_revenue_metrics.customer_money_held_vnd
                 )}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 p-3.5">
               <p className="text-xs text-slate-500">
-                Ghi có phi doanh thu đã loại trừ
+                Tiền vào không phải doanh thu (đã loại)
               </p>
               <p className="mt-1 text-base font-bold tabular-nums text-slate-800">
                 {formatVnd(
@@ -210,11 +245,10 @@ export default function ConsentModal({
           <div className="mt-5 space-y-4">
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
               <p className="font-semibold">
-                Đang khóa dữ liệu tài trợ vốn (HTTP 403 — Consent Required)
+                Shop chưa đồng ý chia sẻ
               </p>
               <p className="mt-1">
-                {lockedMessage ??
-                  "Consent Required: hộ kinh doanh cần xác nhận đồng ý trước khi mở chỉ số doanh thu."}
+                Số liệu chỉ mở sau khi chủ shop xác nhận bên dưới.
               </p>
             </div>
 
@@ -226,9 +260,8 @@ export default function ConsentModal({
                 className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#008446] focus:ring-[#008446]"
               />
               <span>
-                Tôi đồng ý chia sẻ các chỉ số doanh thu tổng hợp đã xác minh
-                (phạm vi <code className="font-mono">financing_readiness</code>,
-                không kèm PII khách hàng) để phục vụ đánh giá cấp vốn.
+                Tôi đồng ý chia sẻ số liệu doanh thu tổng hợp, không kèm thông tin
+                người mua, để phục vụ đánh giá hồ sơ vay.
               </span>
             </label>
 
@@ -237,14 +270,14 @@ export default function ConsentModal({
                 htmlFor="consent-granted-by"
                 className="block text-xs font-medium text-slate-700"
               >
-                Người xác nhận (granted_by)
+                Người xác nhận
               </label>
               <input
                 id="consent-granted-by"
                 type="text"
                 value={grantedBy}
                 onChange={(e) => setGrantedBy(e.target.value)}
-                placeholder="Nhập tên chủ hộ kinh doanh"
+                placeholder="Nhập tên chủ shop"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#008446] focus:outline-none focus:ring-2 focus:ring-[#008446]/20"
               />
             </div>
@@ -265,7 +298,7 @@ export default function ConsentModal({
                 onClick={handleGrant}
                 className="rounded-lg bg-[#008446] px-4 py-2 text-sm font-medium text-white hover:bg-[#006837] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
               >
-                Cấp quyền đồng ý
+                Đồng ý chia sẻ
               </button>
             </div>
           </div>
@@ -281,7 +314,7 @@ export default function ConsentModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Cổng đồng ý PDPL"
+      aria-label="Đồng ý chia sẻ số liệu"
     >
       <div className="w-full max-w-2xl shadow-xl">{content}</div>
     </div>

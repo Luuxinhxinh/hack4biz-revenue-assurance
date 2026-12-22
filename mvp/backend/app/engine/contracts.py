@@ -47,6 +47,25 @@ def find_effective_contracts(
     return matches
 
 
+def previous_contract(
+    contract_idx: dict[tuple[str, str, str], list[dict[str, Any]]],
+    merchant_id: str,
+    provider_code: str,
+    method_code: str,
+    contract_id: str,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Return (current, previous) when the contract replaced an older one on the same rail."""
+    rows = contract_idx.get((merchant_id, provider_code, method_code), [])
+    current = next((c for c in rows if c["contract_id"] == contract_id), None)
+    if current is None:
+        return None
+    older = [
+        c for c in rows
+        if c["rail_code"] == current["rail_code"] and c["effective_from"] < current["effective_from"]
+    ]
+    return (current, max(older, key=lambda c: c["effective_from"])) if older else None
+
+
 def compute_processing_fee(customer_paid_vnd: int, contract: dict[str, Any]) -> int:
     """Processing fee applies (percent_bps + payment_fee_bps) to customer_paid_vnd + fixed_fee_vnd."""
     total_bps = contract["percent_bps"] + contract["payment_fee_bps"]

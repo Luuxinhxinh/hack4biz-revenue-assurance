@@ -4,55 +4,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { getMerchantChannels } from "@/lib/api";
 import type {
   AiLanguage,
-  ChannelAction,
   ChannelRecommendation,
   MerchantChannelsResponse,
 } from "@/lib/types";
+import { formatVnd, num, railVi } from "@/lib/vi";
+import ActionBadge from "./ActionBadge";
+import ChannelRanking from "./ChannelRanking";
+import MoneyAtStake from "./MoneyAtStake";
 import VpbankComparisonCard from "./VpbankComparisonCard";
 import FormattedAiText from "./FormattedAiText";
-
-const vndFormatter = new Intl.NumberFormat("vi-VN");
-
-function formatVnd(value: number): string {
-  return `${vndFormatter.format(Math.round(value))} ₫`;
-}
-
-const ACTION_BADGE_MAP: Record<ChannelAction, string> = {
-  KEEP: "bg-[#e6f4ec] text-[#006837] border-emerald-200",
-  MONITOR: "bg-slate-100 text-slate-700 border-slate-200",
-  CHANGE_PROVIDER: "bg-amber-50 text-amber-800 border-amber-200",
-  DROP: "bg-red-50 text-red-700 border-red-200",
-  ADD: "bg-sky-50 text-sky-700 border-sky-200",
-};
-
-function actionLabel(action: ChannelAction, language: AiLanguage): string {
-  if (language === "en") {
-    switch (action) {
-      case "KEEP":
-        return "Keep";
-      case "MONITOR":
-        return "Monitor";
-      case "CHANGE_PROVIDER":
-        return "Switch";
-      case "DROP":
-        return "Drop";
-      case "ADD":
-        return "Add";
-    }
-  }
-  switch (action) {
-    case "KEEP":
-      return "Giữ kênh";
-    case "MONITOR":
-      return "Theo dõi";
-    case "CHANGE_PROVIDER":
-      return "Đổi đối tác";
-    case "DROP":
-      return "Ngừng kênh";
-    case "ADD":
-      return "Bổ sung";
-  }
-}
 
 function cleanAiSummary(raw: string): string {
   return raw
@@ -146,6 +106,7 @@ export default function ChannelAdvisorView({
   const visibleMetrics = showAllRows
     ? report.channel_metrics
     : report.channel_metrics.slice(0, 5);
+  const todo = report.recommendations.filter((r) => r.action !== "KEEP");
   const activeRec = selectedKey ? recByKey.get(selectedKey) : null;
 
   return (
@@ -156,7 +117,7 @@ export default function ChannelAdvisorView({
           <p className="text-[11px] font-bold uppercase tracking-wider text-[#006837]">
             {language === "en"
               ? "Primary Channel Recommendation"
-              : "Kết luận khuyến nghị chính cho cửa hàng"}
+              : "Khuyến nghị chính"}
           </p>
           <p className="mt-1 text-sm font-semibold text-slate-900">
             {report.headline.text}
@@ -164,8 +125,33 @@ export default function ChannelAdvisorView({
         </section>
       )}
 
+      {todo.length > 0 && (
+        <section
+          aria-label={language === "en" ? "What to do" : "Việc nên làm"}
+          className="rounded-xl border border-slate-200 bg-white p-5"
+        >
+          <h2 className="text-base font-semibold text-slate-900">
+            {language === "en" ? "What to do" : "Việc nên làm"}
+          </h2>
+          <ul className="mt-3 space-y-3 text-sm text-slate-700">
+            {todo.map((rec) => (
+              <li key={`${rec.channel_code}|${rec.provider_code}|${rec.method_code}`}>
+                <p className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                  <ActionBadge rec={rec} language={language} />
+                  {railVi(rec.channel_code, rec.provider_code)}
+                </p>
+                <p className="mt-1">{rec.rationale}</p>
+                {rec.next_step && <p className="mt-1 text-slate-900">{rec.next_step}</p>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Unified Channel Table + Action Badges */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <section
+        aria-label={language === "en" ? "Payment channels" : "Hiệu quả kênh thu tiền"}
+        className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
@@ -237,8 +223,8 @@ export default function ChannelAdvisorView({
                 <th className="py-2 pr-3 text-right">Doanh thu</th>
                 <th className="py-2 pr-3 text-right">Tỷ lệ khớp</th>
                 <th className="py-2 pr-3 text-right">Phí thực tế</th>
-                <th className="py-2 pr-3 text-right">Về tiền</th>
-                <th className="py-2 pr-3 text-right">Chênh lệch</th>
+                <th className="py-2 pr-3 text-right">Tiền về sau</th>
+                <th className="py-2 pr-3 text-right">Tiền đang lệch</th>
                 <th className="py-2 text-right">Đề xuất</th>
               </tr>
             </thead>
@@ -257,50 +243,42 @@ export default function ChannelAdvisorView({
                   >
                     <td className="py-2.5 pr-3">
                       <span className="font-semibold text-slate-900">
-                        {m.channel_code} · {m.provider_code}
+                        {railVi(m.channel_code, m.provider_code)}
                       </span>
                     </td>
                     <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
                       {m.orders}
                       {m.exception_orders > 0 && (
-                        <span className="ml-1 text-red-600">
+                        <span className="ml-1 whitespace-nowrap text-red-700">
                           ({m.exception_orders} lỗi)
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-medium tabular-nums text-slate-900">
+                    <td className="whitespace-nowrap py-2.5 pr-3 text-right font-medium tabular-nums text-slate-900">
                       {formatVnd(m.gmv_vnd)}
                     </td>
                     <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
-                      {m.match_rate_pct}%
+                      {num(m.match_rate_pct)}%
                     </td>
                     <td className="py-2.5 pr-3 text-right tabular-nums text-slate-700">
-                      {m.effective_fee_pct}%
-                    </td>
-                    <td className="py-2.5 pr-3 text-right tabular-nums text-slate-600">
-                      {m.avg_settlement_speed_bd} ngày
+                      {num(m.effective_fee_pct)}%
                     </td>
                     <td
-                      className={`py-2.5 pr-3 text-right font-semibold tabular-nums ${
-                        m.open_exposure_vnd > 0
-                          ? "text-amber-700"
-                          : m.open_exposure_vnd < 0
-                            ? "text-red-700"
-                            : "text-slate-500"
-                      }`}
+                      data-testid="payout-speed"
+                      className="py-2.5 pr-3 text-right tabular-nums text-slate-600"
                     >
-                      {m.open_exposure_vnd === 0
-                        ? "—"
-                        : formatVnd(m.open_exposure_vnd)}
+                      {m.speed_sample_orders === 0
+                        ? "Chưa có"
+                        : `${num(m.avg_settlement_speed_bd)} ngày làm việc`}
+                    </td>
+                    <td className="py-2.5 pr-3 text-right tabular-nums">
+                      <MoneyAtStake
+                        shopVnd={m.positive_exposure_vnd}
+                        customerVnd={m.excess_customer_money_vnd}
+                      />
                     </td>
                     <td className="py-2.5 text-right">
-                      {rec && (
-                        <span
-                          className={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold ${ACTION_BADGE_MAP[rec.action]}`}
-                        >
-                          {actionLabel(rec.action, language)}
-                        </span>
-                      )}
+                      {rec && <ActionBadge rec={rec} language={language} />}
                     </td>
                   </tr>
                 );
@@ -314,9 +292,9 @@ export default function ChannelAdvisorView({
           <div className="mt-3 flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
             <p>
               <strong className="text-slate-900">
-                {activeRec.channel_code} · {activeRec.provider_code}:{" "}
+                {railVi(activeRec.channel_code, activeRec.provider_code)}:{" "}
               </strong>
-              {activeRec.rationale}
+              {activeRec.rationale} {activeRec.next_step}
             </p>
             <button
               type="button"
@@ -329,21 +307,17 @@ export default function ChannelAdvisorView({
         )}
 
         {/* Full detailed list only in Full mode (compact = false) */}
-        {!compact && report.recommendations.length > 0 && (
+        {!compact && (
           <div className="mt-4 space-y-2 border-t border-slate-100 pt-4">
-            {report.recommendations.map((rec, idx) => (
+            {report.recommendations.filter((r) => r.action === "KEEP").map((rec, idx) => (
               <div
                 key={`${rec.channel_code}-${rec.provider_code}-${idx}`}
                 className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3 text-xs"
               >
                 <div>
-                  <span
-                    className={`mr-2 rounded border px-1.5 py-0.5 text-[10px] font-bold ${ACTION_BADGE_MAP[rec.action]}`}
-                  >
-                    {rec.action}
-                  </span>
+                  <ActionBadge rec={rec} language={language} />{" "}
                   <span className="font-semibold text-slate-900">
-                    {rec.channel_code} · {rec.provider_code}:
+                    {railVi(rec.channel_code, rec.provider_code)}:
                   </span>{" "}
                   <span className="text-slate-700">{rec.rationale}</span>
                 </div>
@@ -353,7 +327,13 @@ export default function ChannelAdvisorView({
         )}
       </section>
 
-      {/* VPBank Solutions */}
+      <ChannelRanking
+        options={report.ranked_options ?? []}
+        recommendations={report.recommendations}
+        language={language}
+      />
+
+      {/* §6.3 VPBank comparison */}
       <VpbankComparisonCard
         alternatives={report.vpbank_alternatives}
         pricingPolicyNote={report.pricing_policy_note}

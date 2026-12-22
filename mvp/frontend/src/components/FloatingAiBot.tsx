@@ -53,7 +53,7 @@ export default function FloatingAiBot({
               strokeLinejoin="round"
             />
           </svg>
-          <span>Ngọc xinh iu</span>
+          <span>Trợ lý đối soát</span>
         </button>
       )}
 
@@ -83,10 +83,10 @@ export default function FloatingAiBot({
           </span>
           <div>
             <h2 className="text-sm font-bold leading-tight">
-              Ngọc xinh iu
+              Trợ lý đối soát
             </h2>
             <p className="text-[11px] text-emerald-100/85">
-              {shopName} · Đã ẩn PII
+              {shopName} · Đã ẩn thông tin khách
             </p>
           </div>
         </div>

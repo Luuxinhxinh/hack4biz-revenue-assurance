@@ -66,7 +66,7 @@ def build_declarations(allowed_codes: list[str]) -> list[dict[str, Any]]:
     })
     decls.append({
         "name": "schedule_recheck",
-        "description": "Đặt lịch kiểm tra lại đơn IN_TRANSIT vào ngày hết ân hạn lấy từ check_sla.",
+        "description": "Ghi ngày shop cần xem lại đơn IN_TRANSIT (ngày hết ân hạn lấy từ check_sla). Chỉ ghi ngày, không có gì tự chạy.",
         "parameters_json_schema": {
             "type": "object",
             "properties": {

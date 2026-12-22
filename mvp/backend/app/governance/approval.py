@@ -4,16 +4,23 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException
 
+from ..engine.labels import proposal_note_vi
 from .pii_masker import mask_order_payload
 
 L1_THRESHOLD_VND = 1_000_000
+MIN_REVIEW_REASON_CHARS = 10
 NON_ACTIONABLE_CODES = {"IN_TRANSIT", "NONE"}
+
+# Reading a proposal's state and changing it must be one step, or two quick clicks both pass.
+_DECISION_LOCK = threading.RLock()
 
 
 def _utc_now_iso() -> str:
@@ -76,7 +83,93 @@ def list_audit_logs(conn: sqlite3.Connection, merchant_id: str) -> list[dict[str
     return out
 
 
+def latest_agent_review(
+    conn: sqlite3.Connection, merchant_id: str, order_id: str
+) -> dict[str, Any] | None:
+    """The newest AI investigation of this order, judged against the engine by the verifier.
+
+    Scripted runs are ignored: they repeat the engine's answer, so they are no second opinion.
+    """
+    rows = conn.execute(
+        """
+        SELECT audit_id, details_json, created_at FROM audit_logs
+        WHERE merchant_id = ? AND order_id = ? AND event_type = 'AGENT_INVESTIGATION'
+        ORDER BY rowid DESC
+        """,
+        (merchant_id, order_id),
+    )
+    for row in rows:
+        d = json.loads(row["details_json"])
+        if d.get("mode") != "live":
+            continue
+        agreed = d.get("status") == "concluded" and bool(d.get("verifier_passed"))
+        texts = [str(a.get("text") or "").strip() for a in d.get("proposed_actions") or []]
+        return {
+            "investigation_id": row["audit_id"],
+            "investigated_at": row["created_at"],
+            "outcome": "AGREED" if agreed else "NEEDS_REVIEW",
+            "model": d.get("model"),
+            "root_cause_code": d.get("root_cause_code"),
+            "exposure_vnd": d.get("exposure_vnd"),
+            "failed_rules": d.get("failed_rules") or [],
+            # Unverified text and record IDs must not look like evidence.
+            "action_text": " ".join(t for t in texts if t) if agreed else "",
+            "evidence": (d.get("evidence") or []) if agreed else [],
+        }
+    return None
+
+
+def _same_person(a: str, b: str) -> bool:
+    """Compare names ignoring case, extra spaces and how Vietnamese accents are encoded."""
+
+    def norm(name: str) -> str:
+        return " ".join(unicodedata.normalize("NFC", name).casefold().split())
+
+    return norm(a) == norm(b)
+
+
+def source_record_ids(finding: dict[str, Any]) -> list[str]:
+    """Every source record behind a finding, as one flat list for the audit log."""
+    ids: list[str] = []
+    for value in (finding.get("audit_ids") or {}).values():
+        for record_id in value if isinstance(value, list) else [value]:
+            if record_id and record_id not in ids:
+                ids.append(record_id)
+    return ids
+
+
+def _decision_details(row: sqlite3.Row, review: dict[str, Any] | None, **extra: Any) -> dict[str, Any]:
+    """What every proposal event records: the finding, the amount and the records it rests on."""
+    return {
+        "proposal_id": row["proposal_id"],
+        "root_cause_code": row["root_cause_code"],
+        "action_type": row["action_type"],
+        "action_amount_vnd": int(row["action_amount_vnd"]),
+        "modifies_books": bool(row["modifies_books"]),
+        "requires_dual_approval": bool(row["requires_dual_approval"]),
+        "source_records": source_record_ids(json.loads(row["evidence_pack_json"])),
+        "investigation_id": review["investigation_id"] if review else None,
+        "agent_review_outcome": review["outcome"] if review else None,
+        "execution_mode": "PROPOSAL_ONLY",
+        **extra,
+    }
+
+
+def _get_row(conn: sqlite3.Connection, merchant_id: str, proposal_id: str) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT * FROM approval_proposals WHERE proposal_id = ? AND merchant_id = ?",
+        (proposal_id, merchant_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Approval proposal '{proposal_id}' not found for merchant '{merchant_id}'",
+        )
+    return row
+
+
 def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
+    evidence_pack = json.loads(row["evidence_pack_json"])
     return {
         "proposal_id": row["proposal_id"],
         "merchant_id": row["merchant_id"],
@@ -88,7 +181,8 @@ def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
         "requires_dual_approval": bool(row["requires_dual_approval"]),
         "accountable_owner": row["accountable_owner"],
         "summary": row["summary"],
-        "evidence_pack": json.loads(row["evidence_pack_json"]),
+        "evidence_pack": evidence_pack,
+        "agent_review": evidence_pack.get("agent_review"),
         "status": row["status"],
         "maker_name": row["maker_name"],
         "maker_note": row["maker_note"],
@@ -96,6 +190,10 @@ def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
         "checker_name": row["checker_name"],
         "checker_note": row["checker_note"],
         "checker_at": row["checker_at"],
+        "requested_by": row["requested_by"],
+        "rejected_by": row["rejected_by"],
+        "reject_reason": row["reject_reason"],
+        "rejected_at": row["rejected_at"],
         "created_at": row["created_at"],
         "execution_mode": "PROPOSAL_ONLY",
     }
@@ -129,68 +227,69 @@ def create_proposal(
             ),
         )
 
+    merchant_id, order_id = finding["merchant_id"], finding["order_id"]
     action_amount_vnd = int(finding.get("action_amount_vnd", 0))
     modifies_books = bool(finding.get("modifies_books", False))
     requires_dual = abs(action_amount_vnd) > L1_THRESHOLD_VND or modifies_books
     initial_status = "PENDING_L2_MAKER" if requires_dual else "PENDING_L1"
-
-    masked_evidence = mask_order_payload(finding)
-    proposal_id = f"PRP-{uuid4().hex[:12].upper()}"
-    created_at = _utc_now_iso()
-    action_type = _infer_action_type(finding)
-    owner = finding.get("default_owner") or "ops"
-    summary = note.strip() or finding.get("proposed_action") or finding.get("reason_detail") or code
+    summary = note.strip() or proposal_note_vi(finding)
     actor = requested_by.strip() or "system"
+    proposal_id = f"PRP-{uuid4().hex[:12].upper()}"
 
-    conn.execute(
-        """
-        INSERT INTO approval_proposals (
-            proposal_id, merchant_id, order_id, root_cause_code, action_type,
-            action_amount_vnd, modifies_books, requires_dual_approval,
-            accountable_owner, summary, evidence_pack_json, status, created_at
+    with _DECISION_LOCK:
+        live = conn.execute(
+            """
+            SELECT proposal_id, status FROM approval_proposals
+            WHERE merchant_id = ? AND order_id = ? AND status != 'REJECTED'
+            """,
+            (merchant_id, order_id),
+        ).fetchone()
+        if live is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"PROPOSAL_EXISTS: order '{order_id}' already has proposal "
+                    f"'{live['proposal_id']}' ({live['status']})."
+                ),
+            )
+        review = latest_agent_review(conn, merchant_id, order_id)
+        masked_evidence = {**mask_order_payload(finding), "agent_review": review}
+        conn.execute(
+            """
+            INSERT INTO approval_proposals (
+                proposal_id, merchant_id, order_id, root_cause_code, action_type,
+                action_amount_vnd, modifies_books, requires_dual_approval,
+                accountable_owner, summary, evidence_pack_json, status, created_at, requested_by
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                proposal_id,
+                merchant_id,
+                order_id,
+                code,
+                _infer_action_type(finding),
+                action_amount_vnd,
+                1 if modifies_books else 0,
+                1 if requires_dual else 0,
+                finding.get("default_owner") or "ops",
+                summary,
+                json.dumps(masked_evidence, ensure_ascii=False),
+                initial_status,
+                _utc_now_iso(),
+                actor,
+            ),
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            proposal_id,
-            finding["merchant_id"],
-            finding["order_id"],
-            code,
-            action_type,
-            action_amount_vnd,
-            1 if modifies_books else 0,
-            1 if requires_dual else 0,
-            owner,
-            summary,
-            json.dumps(masked_evidence, ensure_ascii=False),
-            initial_status,
-            created_at,
-        ),
-    )
-    conn.commit()
-
-    write_audit_log(
-        conn,
-        merchant_id=finding["merchant_id"],
-        order_id=finding["order_id"],
-        event_type="PROPOSAL_CREATED",
-        actor=actor,
-        details={
-            "proposal_id": proposal_id,
-            "root_cause_code": code,
-            "action_type": action_type,
-            "action_amount_vnd": action_amount_vnd,
-            "modifies_books": modifies_books,
-            "requires_dual_approval": requires_dual,
-            "status": initial_status,
-            "execution_mode": "PROPOSAL_ONLY",
-        },
-    )
-
-    row = conn.execute(
-        "SELECT * FROM approval_proposals WHERE proposal_id = ?",
-        (proposal_id,),
-    ).fetchone()
+        conn.commit()
+        row = _get_row(conn, merchant_id, proposal_id)
+        write_audit_log(
+            conn,
+            merchant_id=merchant_id,
+            order_id=order_id,
+            event_type="PROPOSAL_CREATED",
+            actor=actor,
+            details=_decision_details(row, review, status=initial_status, note=summary),
+        )
     return _row_to_proposal(row)
 
 
@@ -219,89 +318,122 @@ def approve_proposal(
     if not approver:
         raise HTTPException(status_code=400, detail="approver_name is required")
 
-    row = conn.execute(
-        "SELECT * FROM approval_proposals WHERE proposal_id = ? AND merchant_id = ?",
-        (proposal_id, merchant_id),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Approval proposal '{proposal_id}' not found for merchant '{merchant_id}'",
-        )
+    with _DECISION_LOCK:
+        return _approve_locked(conn, merchant_id, proposal_id, approver, note.strip())
 
+
+def _approve_locked(
+    conn: sqlite3.Connection, merchant_id: str, proposal_id: str, approver: str, note: str
+) -> dict[str, Any]:
+    row = _get_row(conn, merchant_id, proposal_id)
     status = row["status"]
     now = _utc_now_iso()
 
-    if status == "APPROVED":
-        raise HTTPException(status_code=409, detail=f"Proposal '{proposal_id}' is already APPROVED")
+    if status in ("APPROVED", "REJECTED"):
+        raise HTTPException(status_code=409, detail=f"Proposal '{proposal_id}' is already {status}")
 
-    if status == "PENDING_L1":
-        new_status = "APPROVED"
+    # Checked again at approval time: the agent may have run after the proposal was created.
+    review = latest_agent_review(conn, merchant_id, row["order_id"])
+    if review and review["outcome"] == "NEEDS_REVIEW" and len(note) < MIN_REVIEW_REASON_CHARS:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "AGENT_REVIEW_REASON_REQUIRED: the agent did not confirm the engine's finding. "
+                "Check the records and write the reason for approving."
+            ),
+        )
+
+    if status in ("PENDING_L1", "PENDING_L2_MAKER"):
+        new_status = "APPROVED" if status == "PENDING_L1" else "PENDING_L2_CHECKER"
+        event_type = "PROPOSAL_APPROVED_L1" if status == "PENDING_L1" else "PROPOSAL_L2_MAKER_APPROVED"
         conn.execute(
             """
-            UPDATE approval_proposals
-            SET status = ?, maker_name = ?, maker_note = ?, maker_at = ?
+            UPDATE approval_proposals SET status = ?, maker_name = ?, maker_note = ?, maker_at = ?
             WHERE proposal_id = ? AND merchant_id = ?
             """,
-            (new_status, approver, note.strip(), now, proposal_id, merchant_id),
+            (new_status, approver, note, now, proposal_id, merchant_id),
         )
-        conn.commit()
-        event_type = "PROPOSAL_APPROVED_L1"
-
-    elif status == "PENDING_L2_MAKER":
-        new_status = "PENDING_L2_CHECKER"
-        conn.execute(
-            """
-            UPDATE approval_proposals
-            SET status = ?, maker_name = ?, maker_note = ?, maker_at = ?
-            WHERE proposal_id = ? AND merchant_id = ?
-            """,
-            (new_status, approver, note.strip(), now, proposal_id, merchant_id),
-        )
-        conn.commit()
-        event_type = "PROPOSAL_L2_MAKER_APPROVED"
-
     elif status == "PENDING_L2_CHECKER":
-        maker = (row["maker_name"] or "").strip()
-        if approver.lower() == maker.lower():
+        if _same_person(approver, row["maker_name"] or ""):
             raise HTTPException(
                 status_code=403,
                 detail="Segregation of duties violation: Checker must be a distinct user from Maker.",
             )
-        new_status = "APPROVED"
+        new_status, event_type = "APPROVED", "PROPOSAL_L2_CHECKER_APPROVED"
         conn.execute(
             """
-            UPDATE approval_proposals
-            SET status = ?, checker_name = ?, checker_note = ?, checker_at = ?
+            UPDATE approval_proposals SET status = ?, checker_name = ?, checker_note = ?, checker_at = ?
             WHERE proposal_id = ? AND merchant_id = ?
             """,
-            (new_status, approver, note.strip(), now, proposal_id, merchant_id),
+            (new_status, approver, note, now, proposal_id, merchant_id),
         )
-        conn.commit()
-        event_type = "PROPOSAL_L2_CHECKER_APPROVED"
-
     else:
         raise HTTPException(status_code=409, detail=f"Unsupported proposal status '{status}'")
+    conn.commit()
 
+    second = status == "PENDING_L2_CHECKER"
     write_audit_log(
         conn,
         merchant_id=merchant_id,
         order_id=row["order_id"],
         event_type=event_type,
         actor=approver,
-        details={
-            "proposal_id": proposal_id,
-            "previous_status": status,
-            "new_status": new_status,
-            "note": note.strip(),
-            "maker_name": row["maker_name"] if status == "PENDING_L2_CHECKER" else approver,
-            "checker_name": approver if status == "PENDING_L2_CHECKER" else None,
-            "execution_mode": "PROPOSAL_ONLY",
-        },
+        details=_decision_details(
+            row,
+            review,
+            previous_status=status,
+            new_status=new_status,
+            note=note,
+            maker_name=row["maker_name"] if second else approver,
+            checker_name=approver if second else None,
+        ),
     )
+    return _row_to_proposal(_get_row(conn, merchant_id, proposal_id))
 
-    updated = conn.execute(
-        "SELECT * FROM approval_proposals WHERE proposal_id = ? AND merchant_id = ?",
-        (proposal_id, merchant_id),
-    ).fetchone()
-    return _row_to_proposal(updated)
+
+def reject_proposal(
+    conn: sqlite3.Connection,
+    merchant_id: str,
+    proposal_id: str,
+    approver_name: str,
+    note: str = "",
+) -> dict[str, Any]:
+    """Close a pending proposal without approving it. The order can then be proposed again."""
+    approver, reason = approver_name.strip(), note.strip()
+    if not approver:
+        raise HTTPException(status_code=400, detail="approver_name is required")
+
+    with _DECISION_LOCK:
+        row = _get_row(conn, merchant_id, proposal_id)
+        status = row["status"]
+        if status in ("APPROVED", "REJECTED"):
+            raise HTTPException(status_code=409, detail=f"Proposal '{proposal_id}' is already {status}")
+        if len(reason) < MIN_REVIEW_REASON_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail="REJECT_REASON_REQUIRED: write why this proposal is rejected (at least 10 characters).",
+            )
+        conn.execute(
+            """
+            UPDATE approval_proposals SET status = 'REJECTED', rejected_by = ?, reject_reason = ?, rejected_at = ?
+            WHERE proposal_id = ? AND merchant_id = ?
+            """,
+            (approver, reason, _utc_now_iso(), proposal_id, merchant_id),
+        )
+        conn.commit()
+        write_audit_log(
+            conn,
+            merchant_id=merchant_id,
+            order_id=row["order_id"],
+            event_type="PROPOSAL_REJECTED",
+            actor=approver,
+            details=_decision_details(
+                row,
+                latest_agent_review(conn, merchant_id, row["order_id"]),
+                previous_status=status,
+                new_status="REJECTED",
+                note=reason,
+                maker_name=row["maker_name"],
+            ),
+        )
+        return _row_to_proposal(_get_row(conn, merchant_id, proposal_id))

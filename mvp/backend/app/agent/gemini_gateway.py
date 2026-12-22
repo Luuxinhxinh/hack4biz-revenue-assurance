@@ -1,6 +1,7 @@
-"""Single door to the Gemini API: ordered keys, backup model, timeout, time budget, error-type fallback.
+"""Single door to the Gemini API: round-robin keys, backup model, timeout, time budget, error-type fallback.
 
-There is deliberately NO round robin. The first key is used until it fails, then the next one.
+Every call takes the next key in turn, and the turn order is shared by all requests in this process.
+Keys that are cooling down (429) or invalid are skipped. A call that fails moves on as before.
 Gemini limits apply per project, so spare keys only add quota when they belong to other projects.
 Key values are never logged or returned; events refer to keys by position (``key#1``).
 """
@@ -65,13 +66,16 @@ def load_model_chain(primary: str | None = None) -> list[str]:
 
 
 # Cooldowns outlive one request: the next investigation must not hit a key known to be exhausted.
-_lock = threading.Lock()
+_lock = threading.RLock()
 _cooldown_until: dict[tuple[str, str], float] = {}
 _dead_keys: set[str] = set()
+_next_key_idx = 0  # whose turn it is
 
 
 def reset_gateway_state() -> None:
+    global _next_key_idx
     with _lock:
+        _next_key_idx = 0
         _cooldown_until.clear()
         _dead_keys.clear()
 
@@ -121,7 +125,7 @@ def _default_transport(api_key: str) -> Callable[..., Any]:
 
 
 class GeminiGateway:
-    """Create one per user request. Sticks to the working key and model for its whole life."""
+    """Create one per user request. Keys rotate on every call; a backup model, once needed, is kept."""
 
     def __init__(
         self,
@@ -145,13 +149,14 @@ class GeminiGateway:
         self._max_tokens = int(MODEL_CONFIG["max_output_tokens"])
         self.requests = 0
         self.events: list[str] = []
+        self._key_order: list[int] = []
 
     @property
     def model(self) -> str:
         return self._models[self._model_idx]
 
     def usage(self) -> dict[str, Any]:
-        return {"requests": self.requests, "model": self.model, "events": list(self.events)}
+        return {"requests": self.requests, "model": self.model, "events": list(self.events), "key_order": list(self._key_order)}
 
     def _remaining(self) -> float:
         return self._deadline - self._clock()
@@ -160,16 +165,25 @@ class GeminiGateway:
         with _lock:
             return key not in _dead_keys and _cooldown_until.get((key, model), 0.0) <= self._clock()
 
-    def _select(self) -> bool:
-        """Stay on the current pair if usable, else next key, else first usable key of a backup model."""
-        order = list(range(self._key_idx, len(self._keys))) + list(range(self._key_idx))
-        for m_idx in range(self._model_idx, len(self._models)):
-            for k_idx in order:
-                if self._usable(self._keys[k_idx], self._models[m_idx]):
+    def _select(self, new_call: bool) -> bool:
+        """Next key in turn for a new call. Within a call stay on the current key while it is usable.
+
+        If no key is usable for the current model, take the first usable key of a backup model.
+        """
+        global _next_key_idx
+        with _lock:  # choosing a key and passing the turn on must be one step
+            n = len(self._keys)
+            start = _next_key_idx % n if new_call else self._key_idx
+            for m_idx in range(self._model_idx, len(self._models)):
+                for k_idx in ((start + i) % n for i in range(n)):
+                    if not self._usable(self._keys[k_idx], self._models[m_idx]):
+                        continue
                     if m_idx != self._model_idx:
                         self.events.append(f"switch model -> {self._models[m_idx]}")
-                    if k_idx != self._key_idx:
+                    if not new_call and k_idx != self._key_idx:
                         self.events.append(f"switch key#{self._key_idx + 1} -> key#{k_idx + 1}")
+                    if new_call or k_idx != self._key_idx:
+                        _next_key_idx = (k_idx + 1) % n
                     self._model_idx, self._key_idx = m_idx, k_idx
                     return True
         return False
@@ -183,11 +197,13 @@ class GeminiGateway:
         last_reason = "RATE_LIMITED"
         server_failures = 0
         bad_answers = 0
+        new_call = True
         while True:
             if self._remaining() <= 1.0:
                 raise GeminiUnavailable("TIME_BUDGET", last_reason)
-            if not self._select():
+            if not self._select(new_call):
                 raise GeminiUnavailable(last_reason)
+            new_call = False
             key, model = self._keys[self._key_idx], self.model
             if key not in self._transports:
                 self._transports[key] = self._factory(key)
@@ -203,6 +219,7 @@ class GeminiGateway:
                 **config,
             )
             self.requests += 1
+            self._key_order.append(self._key_idx + 1)
             try:
                 resp = self._transports[key](model=model, contents=contents, config=cfg)
             except Exception as exc:  # noqa: BLE001 - every SDK/network error is classified below

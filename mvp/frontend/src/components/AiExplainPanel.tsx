@@ -8,6 +8,7 @@ import type {
   OrderExplainResponse,
   OrderFinding,
 } from "@/lib/types";
+import { causeVi, plainVi } from "@/lib/vi";
 import FormattedAiText from "./FormattedAiText";
 
 export interface AiExplainPanelProps {
@@ -118,7 +119,7 @@ export default function AiExplainPanel({
   const handleCopyDraft = async () => {
     if (!draftRes?.draft_text) return;
     try {
-      await navigator.clipboard.writeText(draftRes.draft_text);
+      await navigator.clipboard.writeText(plainVi(draftRes.draft_text));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -151,7 +152,7 @@ export default function AiExplainPanel({
           ) : (
             selectableOrders.slice(0, 40).map((o) => (
               <option key={o.order_id} value={o.order_id}>
-                {o.order_id} · {o.root_cause_code} ({o.priority_tier})
+                {o.order_id} · {causeVi(o.root_cause_code)}
               </option>
             ))
           )}
@@ -160,7 +161,10 @@ export default function AiExplainPanel({
 
       {isNonActionable && activeOrder && (
         <div className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700">
-          <strong>No Action, Wait:</strong> {activeOrder.order_id} đang chờ thanh toán — chưa cần tạo khiếu nại.
+          <strong>Chưa cần xử lý:</strong> {activeOrder.order_id}{" "}
+          {activeOrder.root_cause_code === "IN_TRANSIT"
+            ? "đang chờ tiền về trong hạn."
+            : "đã khớp."}
         </div>
       )}
 
@@ -209,10 +213,10 @@ export default function AiExplainPanel({
         <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="font-mono font-bold text-slate-900">
-              {explainRes.order_id} · {explainRes.root_cause_code}
+              {explainRes.order_id} · {causeVi(explainRes.root_cause_code)}
             </span>
             <span className="rounded bg-[#e6f4ec] px-1.5 py-0.5 text-[10px] font-semibold text-[#006837]">
-              {explainRes.execution_mode}
+              Chỉ đề xuất
             </span>
           </div>
 
@@ -221,7 +225,7 @@ export default function AiExplainPanel({
           {explainRes.citations.length > 0 && (
             <div className="border-t border-slate-200 pt-2">
               <span className="text-[10px] font-semibold uppercase text-slate-500">
-                Chứng từ ({explainRes.citations_verified ? "Verified" : "Grounded"}):
+                Chứng từ:
               </span>
               <div className="mt-1 flex flex-wrap gap-1">
                 {explainRes.citations.map((c) => (
@@ -242,7 +246,11 @@ export default function AiExplainPanel({
         <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="font-semibold text-amber-950">
-              Nháp đề xuất ({draftRes.approval_tier})
+              Bản nháp (cần{" "}
+              {draftRes.requires_dual_approval
+                ? "2 người duyệt khác nhau"
+                : "1 người duyệt"}
+              )
             </span>
             <button
               type="button"
@@ -253,7 +261,7 @@ export default function AiExplainPanel({
             </button>
           </div>
           <pre className="whitespace-pre-wrap rounded bg-white p-2.5 font-sans text-[11px] leading-relaxed text-slate-800 ring-1 ring-amber-200">
-            {draftRes.draft_text}
+            {plainVi(draftRes.draft_text)}
           </pre>
         </div>
       )}

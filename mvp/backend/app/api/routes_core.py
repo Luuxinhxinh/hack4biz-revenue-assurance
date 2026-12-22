@@ -10,12 +10,15 @@ from pydantic import BaseModel, Field
 
 from ..db import init_state_db
 from ..engine.params import list_rules_table
+from ..engine.evidence import build_source_records
+from ..engine.labels import payout_text_vi
 from ..engine.reconciler import ReconciliationEngine
 from ..governance.approval import (
     approve_proposal,
     create_proposal,
     list_audit_logs,
     list_proposals,
+    reject_proposal,
 )
 from ..governance.consent import get_latest_consent, grant_consent, require_financing_consent
 from ..governance.pii_masker import mask_order_payload
@@ -87,6 +90,10 @@ class CreateApprovalRequest(BaseModel):
 
 class ApproveProposalRequest(BaseModel):
     approver_name: str | None = Field(default=None)
+    note: str = Field(default="")
+
+
+class RejectProposalRequest(BaseModel):
     note: str = Field(default="")
 
 
@@ -223,7 +230,11 @@ def get_order_detail(
 ) -> dict[str, Any]:
     enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     finding = require_merchant_order(engine, merchant_id, order_id)
-    return _mask_finding(engine, finding)
+    return _mask_finding(engine, {
+        **finding,
+        "payout_text": payout_text_vi(finding),
+        "source_records": build_source_records(engine, order_id),
+    })
 
 
 @router.get("/api/merchants/{merchant_id}/non-sales")
@@ -252,8 +263,8 @@ def post_approval_proposal(
     enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     finding = require_merchant_order(engine, merchant_id, body.order_id)
     masked = _mask_finding(engine, finding)
-    actor = (body.requested_by or "").strip() or session.display_name
-    return create_proposal(conn, masked, requested_by=actor, note=body.note)
+    # Names always come from the signed session, never from the request body.
+    return create_proposal(conn, masked, requested_by=session.display_name, note=body.note)
 
 
 @router.get("/api/merchants/{merchant_id}/approvals")
@@ -290,6 +301,26 @@ def post_approve_proposal(
     )
 
 
+@router.post("/api/merchants/{merchant_id}/approvals/{proposal_id}/reject")
+def post_reject_proposal(
+    merchant_id: str,
+    proposal_id: str,
+    body: RejectProposalRequest,
+    engine: ReconciliationEngine = Depends(get_engine),
+    conn: sqlite3.Connection = Depends(get_state_conn),
+    session: SessionContext = Depends(current_session),
+) -> dict[str, Any]:
+    enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
+    require_merchant(engine, merchant_id)
+    return reject_proposal(
+        conn,
+        merchant_id=merchant_id,
+        proposal_id=proposal_id,
+        approver_name=session.display_name,
+        note=body.note,
+    )
+
+
 @router.post("/api/merchants/{merchant_id}/consent")
 def post_merchant_consent(
     merchant_id: str,
@@ -300,13 +331,12 @@ def post_merchant_consent(
 ) -> dict[str, Any]:
     enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
     require_merchant(engine, merchant_id)
-    actor = (body.granted_by or "").strip() or session.display_name
     return grant_consent(
         conn,
         merchant_id=merchant_id,
         scope=body.scope,
         purpose=body.purpose,
-        granted_by=actor,
+        granted_by=session.display_name,
     )
 
 
@@ -322,6 +352,7 @@ def get_financing_readiness(
     consent = require_financing_consent(conn, merchant_id)
     overview = engine.get_merchant_overview(merchant_id)
     summary = overview["summary"]
+    verified = engine.get_verified_revenue(merchant_id)
     return {
         "merchant_id": merchant_id,
         "business_type": merchant["business_type"],
@@ -336,12 +367,17 @@ def get_financing_readiness(
         "verified_revenue_metrics": {
             "total_orders": summary["total_orders"],
             "match_rate_pct": summary["match_rate_pct"],
-            "verified_gmv_vnd": summary["total_gmv_vnd"],
-            "verified_contractual_net_vnd": summary["total_contractual_net_vnd"],
-            "verified_settled_vnd": summary["total_settled_vnd"],
+            "gross_gmv_vnd": verified["gross_gmv_vnd"],
+            "verified_orders": len(verified["verified_order_ids"]),
+            "verified_gmv_vnd": verified["verified_gmv_vnd"],
+            "verified_contractual_net_vnd": verified["verified_contractual_net_vnd"],
+            "verified_settled_vnd": verified["verified_received_vnd"],
+            "excluded_from_verified_vnd": verified["excluded"],
             "effective_fee_pct": summary["effective_fee_pct"],
             "avg_settlement_speed_bd": summary["avg_settlement_speed_bd"],
             "open_exposure_vnd": summary["net_open_exposure_vnd"],
+            "at_risk_vnd": summary["positive_exposure_at_risk_vnd"],
+            "customer_money_held_vnd": summary["excess_customer_money_vnd"],
             "non_sales_credits_excluded_vnd": summary["non_sales_credit_vnd"],
         },
         "pii_included": False,

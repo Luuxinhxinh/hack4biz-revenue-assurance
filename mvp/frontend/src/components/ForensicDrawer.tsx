@@ -1,56 +1,19 @@
 "use client";
 
-import type { AiLanguage, OrderFinding } from "@/lib/types";
+import type { AiLanguage, ApprovalProposal, OrderFinding } from "@/lib/types";
+import {
+  causeVi,
+  formatDateVi,
+  formatVnd,
+  FULFILLMENT_LABELS,
+  missingRecordsVi,
+  OWNER_LABELS,
+  proposalNoteVi,
+  proposalStatusVi,
+  railVi,
+  recordVi,
+} from "@/lib/vi";
 import AgentTracePanel from "./AgentTracePanel";
-
-const vndFormatter = new Intl.NumberFormat("vi-VN");
-
-function formatVnd(value: number | null | undefined): string {
-  if (value === null || value === undefined) return "—";
-  return `${vndFormatter.format(Math.round(value))} ₫`;
-}
-
-const CAUSE_LABELS: Record<string, string> = {
-  NONE: "Đã khớp hoàn toàn",
-  IN_TRANSIT: "Đang chờ tiền về",
-  FEE_NOT_ACCRUED: "Chưa hạch toán phí cổng",
-  FEE_OVERCHARGE: "Phí cao hơn hợp đồng",
-  STALE_FEE_SCHEDULE: "Nội bộ dùng biểu phí cũ",
-  SETTLEMENT_LATE: "Tiền về chậm quá hạn",
-  REFUND_NOT_SYNCED: "Đã hoàn tiền nhưng sổ chưa đảo",
-  COD_NOT_REMITTED: "COD đã thu nhưng chưa nộp về",
-  TRANSFER_UNMATCHED: "Chuyển khoản chưa khớp mã đơn",
-  DUPLICATE_CAPTURE: "Khách bị trừ tiền hai lần",
-  PARTIAL_PAYMENT: "Khách thanh toán thiếu",
-  PLATFORM_SUBSIDY_MISSING: "Chưa ghi trợ giá sàn",
-  COMMISSION_NOT_ACCRUED: "Chưa hạch toán hoa hồng sàn",
-  PROVIDER_HOLD: "Đối tác đang tạm giữ tiền",
-  SHIPPING_OMITTED: "Quyết toán thiếu tiền ship",
-  CHARGEBACK: "Bị ghi nợ tranh chấp thẻ",
-  CANCEL_NOT_REFUNDED: "Đơn hủy chưa hoàn tiền khách",
-  ORDER_MAPPING_ERROR: "Gắn nhầm mã đơn hàng",
-  FALSE_PAYMENT_SUCCESS: "Báo đã thu nhưng chưa có tiền về",
-  CASH_DRAWER_SHORT: "Tiền mặt cuối ca bị thiếu",
-  WITHHOLDING_NOT_ACCRUED: "Chưa ghi thuế khấu trừ",
-  PAYOUT_NETTING: "Bị phạt dù giao đúng hạn",
-};
-
-const OWNER_LABELS: Record<string, string> = {
-  carrier_ops: "Vận hành giao vận",
-  payment_ops: "Đối soát thanh toán",
-  merchant_finance: "Kế toán cửa hàng",
-  bank_recon: "Đối soát ngân hàng",
-  store_ops: "Quản lý cửa hàng",
-  marketplace_ops: "Vận hành sàn TMĐT",
-};
-
-const FULFILLMENT_LABELS: Record<string, string> = {
-  delivered: "Đã giao hàng",
-  cancelled: "Đã hủy",
-  returned: "Đã hoàn trả",
-  in_transit: "Đang giao",
-  pending: "Chờ xử lý",
-};
 
 function buildSellerSummary(order: OrderFinding): {
   headline: string;
@@ -64,7 +27,7 @@ function buildSellerSummary(order: OrderFinding): {
     return {
       headline: `Tiền đang trên đường về qua ${prov} (chưa mất tiền).`,
       action: order.grace_deadline_date
-        ? `Chờ hết hạn ân hạn ${order.grace_deadline_date}, không cần khiếu nại.`
+        ? `Chờ đến hết ngày ${formatDateVi(order.grace_deadline_date)}, chưa cần khiếu nại.`
         : "Chờ đối soát theo lịch, chưa cần xử lý.",
     };
   }
@@ -107,25 +70,27 @@ function buildSellerSummary(order: OrderFinding): {
   if (order.open_exposure_vnd < 0) {
     return {
       headline: `Đang giữ thừa của khách ${amt} qua ${prov} (cần ưu tiên xử lý).`,
-      action: `Tạo đề xuất hoàn tiền / điều chỉnh sổ ${amt} để bảo vệ khách hàng.`,
+      action: proposalNoteVi(order),
     };
   }
   if (order.open_exposure_vnd > 0) {
     const overdue =
-      order.days_overdue > 0 ? ` (quá hạn ${order.days_overdue} ngày)` : "";
+      order.days_overdue > 0 ? ` (quá hạn ${order.days_overdue} ngày làm việc)` : "";
     return {
-      headline: `${CAUSE_LABELS[code] ?? code} qua ${prov}${overdue}.`,
+      headline: `${causeVi(code)} qua ${prov}${overdue}.`,
       action: `Gửi tra soát / truy thu ${amt} tới ${prov} (đã che thông tin khách).`,
     };
   }
   return {
-    headline: `${CAUSE_LABELS[code] ?? code} (tiền thực tế đã về đủ).`,
+    headline: `${causeVi(code)} (tiền thực tế đã về đủ).`,
     action: "Tạo đề xuất điều chỉnh hạch toán sổ sách.",
   };
 }
 
 export interface ForensicDrawerProps {
   order: OrderFinding | null;
+  /** The order's live proposal, if someone already created one. */
+  proposal?: ApprovalProposal | null;
   language?: AiLanguage;
   onClose: () => void;
   onCreateProposal: (order: OrderFinding) => void;
@@ -133,6 +98,7 @@ export interface ForensicDrawerProps {
 
 export default function ForensicDrawer({
   order,
+  proposal = null,
   language = "vi",
   onClose,
   onCreateProposal,
@@ -143,9 +109,11 @@ export default function ForensicDrawer({
     order.root_cause_code === "IN_TRANSIT" ||
     order.root_cause_code === "NONE";
 
+  // The shop may keep nothing from a cancelled order, whatever the contract net was.
+  const isUnrefundedCancel = order.root_cause_code === "CANCEL_NOT_REFUNDED";
   const breakdown = order.breakdown;
   const summary = buildSellerSummary(order);
-  const causeText = CAUSE_LABELS[order.root_cause_code] ?? order.root_cause_code;
+  const causeText = causeVi(order.root_cause_code);
   const ownerText = OWNER_LABELS[order.default_owner] ?? order.default_owner;
   const tierText = order.requires_dual_approval
     ? "Cần 2 người duyệt"
@@ -166,7 +134,7 @@ export default function ForensicDrawer({
     ? [
         { label: "Phí xử lý thanh toán", value: breakdown.processing_fee_vnd },
         { label: "Hoa hồng nền tảng", value: breakdown.commission_vnd },
-        { label: "Thuế khấu trừ tại nguồn", value: breakdown.withholding_vnd },
+        { label: "Khấu trừ theo hợp đồng (dữ liệu mẫu)", value: breakdown.withholding_vnd },
         {
           label: "Phí vận chuyển shop chịu",
           value: breakdown.shipping_merchant_vnd,
@@ -189,19 +157,23 @@ export default function ForensicDrawer({
               <h2 className="font-mono text-base font-bold text-slate-900">
                 {order.order_id}
               </h2>
-              <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
-                {order.priority_tier}
-              </span>
+              {order.priority_tier !== "NONE" && (
+                <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
+                  {order.priority_tier}
+                </span>
+              )}
               <span className="rounded bg-[#e6f4ec] px-2 py-0.5 text-xs font-medium text-[#006837]">
                 {causeText}
               </span>
               <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">
-                PDPL
+                PDPL · đã ẩn thông tin khách
               </span>
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              {order.channel_code}
-              {order.provider_code ? ` · ${order.provider_code}` : ""} ·{" "}
+              {order.provider_code
+                ? railVi(order.channel_code, order.provider_code)
+                : order.channel_code}{" "}
+              ·{" "}
               {FULFILLMENT_LABELS[order.fulfillment_status] ??
                 order.fulfillment_status}
             </p>
@@ -223,21 +195,25 @@ export default function ForensicDrawer({
               <p className="text-[11px] font-medium text-slate-500">
                 Đáng lẽ nhận
               </p>
-              <p className="mt-1 text-sm font-bold text-[#006837] tabular-nums">
-                {order.contractual_net_vnd !== null
-                  ? formatVnd(order.contractual_net_vnd)
-                  : "Chưa khớp TT"}
+              <p
+                data-testid="entitled-amount"
+                className="mt-1 text-sm font-bold text-[#006837] tabular-nums"
+              >
+                {order.contractual_net_vnd === null
+                  ? "Chưa khớp TT"
+                  : formatVnd(isUnrefundedCancel ? 0 : order.contractual_net_vnd)}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
               <p className="text-[11px] font-medium text-slate-500">
-                Đã về TK
+                Đã nhận
               </p>
               <p className="mt-1 text-sm font-bold text-slate-900 tabular-nums">
                 {formatVnd(order.actual_settled_vnd)}
               </p>
             </div>
             <div
+              data-testid="difference-card"
               className={`rounded-lg border p-3 ${
                 order.open_exposure_vnd < 0
                   ? "border-red-200 bg-red-50/70"
@@ -260,6 +236,11 @@ export default function ForensicDrawer({
               >
                 {formatVnd(order.open_exposure_vnd)}
               </p>
+              {order.root_cause_code === "IN_TRANSIT" && order.contractual_net_vnd !== null && (
+                <p className="mt-0.5 text-[11px] text-slate-600">
+                  {formatVnd(order.contractual_net_vnd - order.actual_settled_vnd)} đang về
+                </p>
+              )}
             </div>
           </div>
 
@@ -275,12 +256,12 @@ export default function ForensicDrawer({
             <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-500">
               {order.expected_payout_date && (
                 <span className="rounded bg-slate-100 px-2 py-0.5">
-                  Dự kiến về: {order.expected_payout_date}
+                  Ngày tiền về theo hợp đồng: {formatDateVi(order.expected_payout_date)}
                 </span>
               )}
               {order.days_overdue > 0 && (
                 <span className="rounded bg-red-50 px-2 py-0.5 font-medium text-red-700">
-                  Quá hạn {order.days_overdue} ngày
+                  Quá hạn {order.days_overdue} ngày làm việc
                 </span>
               )}
               {!isNonActionable && (
@@ -289,6 +270,12 @@ export default function ForensicDrawer({
                 </span>
               )}
             </div>
+            {order.payout_text && (
+              <p className="border-t border-slate-100 pt-2 text-slate-600">
+                <strong className="text-slate-800">Cách tính ngày tiền về:</strong>{" "}
+                {order.payout_text}
+              </p>
+            )}
           </div>
 
           {/* R4: Independent Agent Investigation Panel */}
@@ -313,7 +300,9 @@ export default function ForensicDrawer({
               </div>
               {order.customer_payable_vnd !== order.gmv_vnd && (
                 <div className="flex justify-between px-4 py-2.5">
-                  <span className="text-slate-600">Khách phải trả</span>
+                  <span className="text-slate-600">
+                    Khách phải trả (cộng phí ship, trừ giảm giá)
+                  </span>
                   <span className="font-medium tabular-nums text-slate-900">
                     {formatVnd(order.customer_payable_vnd)}
                   </span>
@@ -328,7 +317,11 @@ export default function ForensicDrawer({
                 </div>
               ))}
               <div className="flex justify-between bg-slate-50 px-4 py-2.5 font-semibold">
-                <span className="text-slate-900">Thực nhận theo hợp đồng</span>
+                <span className="text-slate-900">
+                  {isUnrefundedCancel
+                    ? "Thực nhận nếu đơn không hủy"
+                    : "Thực nhận theo hợp đồng"}
+                </span>
                 <span className="tabular-nums text-[#006837]">
                   {formatVnd(order.contractual_net_vnd)}
                 </span>
@@ -336,22 +329,53 @@ export default function ForensicDrawer({
             </div>
           </div>
 
-          {/* Compact Linked Document IDs */}
-          {allAuditIds.length > 0 && (
+          {/* Source records: what each one says, not just its ID */}
+          {(order.source_records || allAuditIds.length > 0) && (
             <div>
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
                 Chứng từ đối chiếu
               </h3>
-              <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 p-3">
-                {allAuditIds.map((id) => (
-                  <span
-                    key={id}
-                    className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700"
-                  >
-                    {id}
-                  </span>
-                ))}
-              </div>
+              {order.source_records ? (
+                <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 text-xs">
+                  {order.source_records.map((record) => {
+                    const { title, detail } = recordVi(record);
+                    return (
+                      <li key={`${record.kind}-${record.record_id}`} className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                          <span className="font-medium text-slate-900">
+                            {title}{" "}
+                            <span className="font-mono text-[11px] font-normal text-slate-500">
+                              {record.record_id}
+                            </span>
+                          </span>
+                          {record.amount_vnd !== null && (
+                            <span className="font-medium tabular-nums text-slate-900">
+                              {formatVnd(record.amount_vnd)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-slate-600">{detail}</p>
+                      </li>
+                    );
+                  })}
+                  {missingRecordsVi(order, order.source_records).map((text) => (
+                    <li key={text} className="bg-amber-50 px-4 py-2.5 font-medium text-amber-900">
+                      {text}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 rounded-lg border border-slate-200 p-3">
+                  {allAuditIds.map((id) => (
+                    <span
+                      key={id}
+                      className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700"
+                    >
+                      {id}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -373,14 +397,17 @@ export default function ForensicDrawer({
             >
               Đóng
             </button>
-            <button
-              type="button"
-              disabled={isNonActionable}
-              onClick={() => onCreateProposal(order)}
-              className="rounded-lg bg-[#008446] px-4 py-2 text-sm font-medium text-white hover:bg-[#006837] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
-            >
-              Tạo đề xuất xử lý
-            </button>
+            {!isNonActionable && (
+              <button
+                type="button"
+                onClick={() => onCreateProposal(order)}
+                className="rounded-lg bg-[#008446] px-4 py-2 text-sm font-medium text-white hover:bg-[#006837]"
+              >
+                {proposal
+                  ? `Mở đề xuất (${proposalStatusVi(proposal.status)})`
+                  : "Tạo đề xuất xử lý"}
+              </button>
+            )}
           </div>
         </div>
       </div>

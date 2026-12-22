@@ -18,6 +18,7 @@ from google.genai import errors, types  # noqa: E402
 
 from app.agent import agent_loop, gemini_gateway  # noqa: E402
 from app.agent.gemini_gateway import GeminiGateway, GeminiUnavailable, load_gemini_keys, load_model_chain  # noqa: E402
+from app.engine.params import get_param  # noqa: E402
 from app.engine.reconciler import ReconciliationEngine  # noqa: E402
 
 
@@ -110,11 +111,49 @@ def test_keys_are_ordered_deduplicated_and_skip_placeholder(monkeypatch):
 # --- fallback table --------------------------------------------------------
 
 
-def test_no_round_robin_same_key_until_it_fails():
-    gw, tr, _ = _gateway([OK, OK, OK])
-    for _i in range(3):
+def test_each_call_takes_the_next_key():
+    gw, tr, _ = _gateway([OK] * 5, keys=("k1", "k2", "k3"))
+    for _i in range(5):
         gw.generate("x")
-    assert tr.route == [("k1", "m1")] * 3
+    assert [k for k, _ in tr.route] == ["k1", "k2", "k3", "k1", "k2"]
+    assert gw.usage()["key_order"] == [1, 2, 3, 1, 2]
+    assert gw.events == []  # normal rotation is not an incident
+
+
+def test_rotation_continues_across_requests():
+    """Agent, chat and drafts each create their own gateway but share one turn order."""
+    used = []
+    for _i in range(4):
+        gw, tr, _ = _gateway([OK], keys=("k1", "k2", "k3"))
+        gw.generate("x")
+        used += [k for k, _ in tr.route]
+    assert used == ["k1", "k2", "k3", "k1"]
+
+
+def test_parallel_requests_spread_evenly_over_the_keys():
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+
+    keys = ("k1", "k2", "k3")
+
+    def one(_i):
+        gw, tr, _ = _gateway([OK], keys=keys)
+        gw.generate("x")
+        return tr.route[0][0]
+
+    with ThreadPoolExecutor(8) as pool:
+        assert Counter(pool.map(one, range(60))) == {k: 20 for k in keys}
+
+
+def test_rotation_skips_a_cooling_key_and_takes_it_back_later():
+    gw, tr, clock = _gateway([OK, _api_error(429, retry="20s"), OK, OK, OK, OK, OK], keys=("k1", "k2", "k3"), budget=999)
+    for _i in range(4):
+        gw.generate("x")
+    assert [k for k, _ in tr.route] == ["k1", "k2", "k3", "k1", "k3"]
+    clock.now += 22
+    gw.generate("x")
+    gw.generate("x")
+    assert [k for k, _ in tr.route][-2:] == ["k1", "k2"]
 
 
 def test_429_switches_key_and_next_gateway_skips_cooling_key_until_google_delay_passes():
@@ -178,7 +217,7 @@ def test_truncated_answer_gets_more_tokens_on_same_key():
 def test_time_budget_stops_the_run_and_every_request_has_a_timeout():
     gw, tr, clock = _gateway([OK], budget=45)
     gw.generate("x")
-    assert tr.log[0].config.http_options.timeout == 30_000
+    assert tr.log[0].config.http_options.timeout == get_param("agent_llm_timeout_sec") * 1000
     clock.now += 46
     with pytest.raises(GeminiUnavailable) as exc:
         gw.generate("x")
@@ -245,7 +284,7 @@ def test_verifier_rejection_retries_once_with_reason_but_without_the_answer(engi
     feedback = str(tr.log[2].contents[-1].parts[0].function_response.response)
     assert "root_cause_code" in feedback and "exposure_vnd" in feedback
     assert "CANCEL_NOT_REFUNDED" not in feedback and "898048" not in feedback
-    assert tr.route == [("k1", "m1")] * 4
+    assert tr.route == [("k1", "m1"), ("k2", "m1")] * 2
 
 
 def test_second_rejection_goes_to_a_human(engine, monkeypatch):
@@ -288,3 +327,11 @@ def test_tools_expose_cancel_time_and_payout_bank_line_without_account_data(engi
     lines = tools["find_bank_lines"]("ORD-01801")["bank_lines"]
     assert [ln["statement_line_id"] for ln in lines] == ["BNK-001712"]
     assert not {"account_no", "counterparty", "balance_after_vnd"} & set(lines[0])
+
+
+def test_default_limits_survive_a_slow_day_and_a_hanging_request():
+    budget, one_call = float(get_param("agent_total_budget_sec")), float(get_param("agent_llm_timeout_sec"))
+    # Measured on 22/12/2026: up to 5 calls per investigation, about 10 s each when Gemini is slow.
+    assert budget > 5 * 10
+    # Two hanging requests must still leave time for one call to the backup model.
+    assert budget - 2 * one_call > 10

@@ -15,6 +15,7 @@ from .gemini_gateway import GeminiGateway, GeminiUnavailable, load_backend_env, 
 from .prompts import AGENT_INVESTIGATION_PROMPT, DEFAULT_GEMINI_MODEL
 from .scripted_agent import _summarize_result, run_scripted_investigation
 from .tools import build_scoped_toolset
+from ..governance.pii_masker import mask_text
 from .verifier import verify_agent_result
 
 
@@ -258,7 +259,7 @@ def investigate_order(
     }
 
     if conn is not None:
-        write_audit_log(
+        entry = write_audit_log(
             conn,
             merchant_id=merchant_id,
             order_id=order_id,
@@ -274,9 +275,17 @@ def investigate_order(
                 "llm_usage": response["llm_usage"],
                 "verifier_passed": verifier_out["passed"],
                 "failed_rules": verifier_out["failed_rules"],
+                "failed_details": [c["detail"] for c in verifier_out["checks"] if not c["passed"]],
                 "steps": len(trace),
                 "trace": trace,
                 "hypotheses": response.get("hypotheses", []),
+                "evidence": response.get("evidence", []),
+                "explanation_vi": mask_text(response.get("explanation_vi") or "", raw_pii_values),
+                "proposed_actions": [
+                    {**a, "text": mask_text(str(a.get("text") or ""), raw_pii_values)}
+                    for a in response.get("proposed_actions") or []
+                ],
             },
         )
+        response["investigation_id"] = entry["audit_id"]
     return response

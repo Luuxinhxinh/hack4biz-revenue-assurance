@@ -88,19 +88,10 @@ def get_latest_consent(
 
 def require_financing_consent(conn: sqlite3.Connection, merchant_id: str) -> dict[str, Any]:
     """Raise HTTP 403 if the merchant has not granted active financing consent."""
-    row = conn.execute(
-        """
-        SELECT consent_id, merchant_id, scope, purpose, granted_by, granted_at, status
-        FROM merchant_consents
-        WHERE merchant_id = ? AND status = 'GRANTED'
-        ORDER BY granted_at DESC, rowid DESC
-        LIMIT 1
-        """,
-        (merchant_id,),
-    ).fetchone()
+    row = get_latest_consent(conn, merchant_id, "financing_readiness")
     if row is None:
         raise HTTPException(
             status_code=403,
             detail="Consent Required: merchant must grant explicit PDPL consent before accessing financing-readiness data.",
         )
-    return dict(row)
+    return row

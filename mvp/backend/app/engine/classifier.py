@@ -8,15 +8,15 @@ from typing import Any
 from .calendar import (
     CUTOFF_DATE,
     business_days_overdue,
-    compute_expected_payout_date,
-    count_business_days_between,
+    explain_payout_date,
     grace_deadline,
     is_overdue,
 )
 from .contracts import (
     compute_contractual_breakdown,
+    compute_processing_fee,
     find_effective_contracts,
-    round_bps,
+    previous_contract,
     select_contract_and_rail,
 )
 
@@ -109,7 +109,8 @@ def forecast_order_entitlement(
       - Returns (None, expected_payout_date) when card rail is ambiguous (fee matches neither DOM nor INT).
     In practice_mode=False (MVP mode):
       - Falls back to CARD_DOM when card rail is ambiguous (rail_assumed=True).
-      - Also computes indicative expected_payout_date for 'held' / 'partial' / 'pending' payments to evaluate SLA breach.
+      - Without a successful capture or confirmed COD, Appendix A gives no expected_payout_date. The date the
+        money would have arrived is returned separately as indicative_payout_date, for internal follow-up only.
     """
     mid = order["merchant_id"]
     success_pays = [p for p in payments if p["status"] in ("success", "collected_by_carrier")]
@@ -125,6 +126,8 @@ def forecast_order_entitlement(
             "rail_assumed": False,
             "contractual_net_vnd": None,
             "expected_payout_date": None,
+            "indicative_payout_date": None,
+            "payout_date_basis": None,
             "grace_deadline_date": None,
             "txn_timestamp": None,
             "breakdown": None,
@@ -133,7 +136,7 @@ def forecast_order_entitlement(
     is_cod = primary_pay["method_code"] == "COD"
     has_confirmed_collection = (
         any(p["status"] == "success" for p in payments)
-        or (is_cod and (primary_pay["status"] == "collected_by_carrier" or len(cod_shipments) > 0))
+        or (is_cod and (primary_pay["status"] == "collected_by_carrier" or any(c["delivered_at"] for c in cod_shipments)))
     )
 
     if practice_mode and not has_confirmed_collection:
@@ -144,6 +147,8 @@ def forecast_order_entitlement(
             "rail_assumed": False,
             "contractual_net_vnd": None,
             "expected_payout_date": None,
+            "indicative_payout_date": None,
+            "payout_date_basis": None,
             "grace_deadline_date": None,
             "txn_timestamp": None,
             "breakdown": None,
@@ -172,12 +177,20 @@ def forecast_order_entitlement(
 
     # Expected payout date uses SLA & cutoff from effective contract (even if card rail fee is ambiguous)
     date_contract = contract or (candidates[0] if candidates else None)
-    exp_date_obj: date | None = None
-    grace_date_obj: date | None = None
-    if date_contract and (has_confirmed_collection or not practice_mode):
+    basis: dict[str, Any] | None = None
+    if date_contract:
         sla_days = 7 if is_cod else date_contract["sla_business_days"]
-        exp_date_obj = compute_expected_payout_date(txn_ts, date_contract["cutoff_hour"], sla_days)
-        grace_date_obj = grace_deadline(exp_date_obj, 1)
+        basis = {
+            "start_event": "ORDER_PLACED" if is_cod else "PAYMENT_COMPLETED",
+            **explain_payout_date(txn_ts, date_contract["cutoff_hour"], sla_days),
+        }
+    payout_date = basis["payout_date"] if basis else None
+    dates = {
+        "expected_payout_date": payout_date if has_confirmed_collection else None,
+        "indicative_payout_date": None if has_confirmed_collection else payout_date,
+        "payout_date_basis": basis,
+        "grace_deadline_date": basis["grace_deadline_date"] if basis else None,
+    }
 
     if contract is None:
         return {
@@ -186,8 +199,7 @@ def forecast_order_entitlement(
             "rail_code": None,
             "rail_assumed": rail_assumed,
             "contractual_net_vnd": None,
-            "expected_payout_date": exp_date_obj.isoformat() if exp_date_obj else None,
-            "grace_deadline_date": grace_date_obj.isoformat() if grace_date_obj else None,
+            **dates,
             "txn_timestamp": txn_ts,
             "breakdown": None,
         }
@@ -200,8 +212,7 @@ def forecast_order_entitlement(
         "rail_code": breakdown["rail_code"],
         "rail_assumed": rail_assumed,
         "contractual_net_vnd": breakdown["contractual_net_vnd"],
-        "expected_payout_date": exp_date_obj.isoformat() if exp_date_obj else None,
-        "grace_deadline_date": grace_date_obj.isoformat() if grace_date_obj else None,
+        **dates,
         "txn_timestamp": txn_ts,
         "breakdown": breakdown,
     }
@@ -234,7 +245,8 @@ def classify_order(
     stl_sum = _settlement_summary(slines)
     bd = forecast["breakdown"]
     contractual_net = forecast["contractual_net_vnd"] or 0
-    exp_date_str = forecast["expected_payout_date"]
+    # Held payments have no contract date, only an internal one to chase the provider by.
+    exp_date_str = forecast["expected_payout_date"] or forecast["indicative_payout_date"]
     exp_date = date.fromisoformat(exp_date_str) if exp_date_str else None
 
     success_pays = [p for p in payments if p["status"] == "success"]
@@ -242,12 +254,13 @@ def classify_order(
     is_cod = any(p["method_code"] == "COD" for p in payments) or len(cods) > 0
     is_transfer = any(p["method_code"] == "TRANSFER" for p in payments)
 
-    # Actual money received by merchant (bank payout OR cash drawer booked)
-    actual_received_vnd = (
-        ar.get("cash_booked_vnd", 0)
-        if is_cash
-        else (stl_sum["net_settled_vnd"] if stl_sum["has_lines"] else 0)
-    )
+    # Money the merchant really has: payout or till cash, plus matched transfers, less chargebacks and shortages.
+    if is_cash:
+        actual_received_vnd = ar.get("cash_booked_vnd", 0) - (abs(cash_short["variance_vnd"]) if cash_short else 0)
+    else:
+        actual_received_vnd = stl_sum["net_settled_vnd"] - sum(abs(c["amount_vnd"]) for c in chargebacks)
+        if transfer_match and not stl_sum["has_lines"]:
+            actual_received_vnd += transfer_match["bank_row"]["amount_vnd"]
 
     root_code = "NONE"
     open_exposure = 0
@@ -293,13 +306,14 @@ def classify_order(
         modifies_books = True
         excess = max(0, stl_sum["net_settled_vnd"] - contractual_net) if stl_sum["has_lines"] else sum(p["net_vnd"] for p in success_pays[1:])
         open_exposure = -excess
-        action_amount = excess
+        # The customer gets back what was charged twice; the gateway fee is a separate matter.
+        action_amount = sum(p["amount_vnd"] for p in success_pays[1:])
         reason_detail = (
             f"{len(success_pays)} successful captures ({', '.join(p['payment_id'] for p in success_pays)}) "
             f"for one order; settled {stl_sum['net_settled_vnd']:,} VND vs contractual net {contractual_net:,} VND."
         )
         proposed_action = (
-            f"Refund/void duplicate capture ({excess:,} VND) to customer and accrue payable on GL 3387."
+            f"Refund/void duplicate capture ({action_amount:,} VND) to customer and accrue payable on GL 3387."
         )
 
     # 3. CANCEL_NOT_REFUNDED
@@ -308,13 +322,13 @@ def classify_order(
         modifies_books = True
         held_amt = stl_sum["net_settled_vnd"] if stl_sum["has_lines"] else success_pays[0]["net_vnd"]
         open_exposure = -held_amt
-        action_amount = held_amt
+        action_amount = sum(p["amount_vnd"] for p in success_pays)
         reason_detail = (
             f"Order cancelled ({order['cancelled_at'][:10]}) yet payment {success_pays[0]['payment_id']} "
             f"captured {success_pays[0]['amount_vnd']:,} VND with 0 refunds."
         )
         proposed_action = (
-            f"Initiate customer refund ({success_pays[0]['amount_vnd']:,} VND; net settled {held_amt:,} VND) "
+            f"Initiate customer refund ({action_amount:,} VND; net settled {held_amt:,} VND) "
             f"and reverse revenue/VAT on GL."
         )
 
@@ -500,32 +514,40 @@ def classify_order(
         reason_detail = (
             f"Daily till count on {cash_short['business_date']} short by {short_amt:,} VND "
             f"(expected {cash_short['expected_cash_vnd']:,} vs counted {cash_short['counted_cash_vnd']:,}); "
-            f"attributed to largest cash order of day."
+            f"this was the only cash order that day."
         )
         proposed_action = f"Verify cashier shift log for {cash_short['business_date']} and recover/record {short_amt:,} VND shortage."
 
     # 15. Bookkeeping-only discrepancies (exposure == 0, is_exception == 1)
     elif bd is not None and stl_sum["has_lines"]:
-        # 15a. STALE_FEE_SCHEDULE (MoMo post-2026-10-15 booked at 110 bps instead of 150 bps)
+        # 15a. STALE_FEE_SCHEDULE: settled at the current contract fee, booked at the fee it replaced
+        history = (
+            previous_contract(
+                contract_idx, order["merchant_id"], payments[0]["provider_code"], payments[0]["method_code"],
+                bd["contract_id"],
+            )
+            if payments
+            else None
+        )
+        old_fee = compute_processing_fee(bd["customer_paid_vnd"], history[1]) if history else None
         if (
-            payments
-            and payments[0]["provider_code"] == "MOMO"
-            and forecast["txn_timestamp"]
-            and forecast["txn_timestamp"][:10] >= "2026-10-15"
-            and ar.get("fee_booked_vnd", 0) > 0
-            and ar.get("fee_booked_vnd", 0) == round_bps(order["customer_payable_vnd"], 110)
-            and stl_sum["payment_fee_vnd"] == bd["processing_fee_vnd"]
+            old_fee
+            and old_fee < bd["processing_fee_vnd"] == stl_sum["payment_fee_vnd"]
+            and ar.get("fee_booked_vnd", 0) == old_fee
             and ar.get("open_ar_vnd", 0) > 0
         ):
             root_code = "STALE_FEE_SCHEDULE"
             modifies_books = True
-            diff = bd["processing_fee_vnd"] - ar["fee_booked_vnd"]
+            diff = bd["processing_fee_vnd"] - old_fee
             action_amount = diff
+            current, previous = history
+            prov, since = payments[0]["provider_code"], current["effective_from"]
             reason_detail = (
-                f"MoMo fee stepped up from 110 to 150 bps on 2026-10-15; settlement correctly charged {bd['processing_fee_vnd']:,} VND, "
-                f"but books accrued old rate {ar['fee_booked_vnd']:,} VND leaving {diff:,} VND open AR."
+                f"{prov} fee changed on {since} (contract {previous['contract_id']} -> {current['contract_id']}); "
+                f"settlement correctly charged {bd['processing_fee_vnd']:,} VND, "
+                f"but books accrued the previous fee {old_fee:,} VND leaving {diff:,} VND open AR."
             )
-            proposed_action = f"Update internal MoMo fee schedule from 2026-10-15 and accrue {diff:,} VND to GL 642."
+            proposed_action = f"Update internal {prov} fee schedule from {since} and accrue {diff:,} VND to GL 642."
 
         # 15b. PLATFORM_SUBSIDY_MISSING
         elif order["discount_platform_vnd"] > 0 and stl_sum["subsidy_vnd"] > 0 and ar.get("liability_3387_vnd", 0) > 0:
@@ -579,7 +601,6 @@ def classify_order(
     is_exc = bool(rc_meta["is_exception"])
     requires_dual = bool(is_exc and (abs(action_amount) > 1_000_000 or modifies_books))
 
-    grace_str = grace_deadline(exp_date, 1).isoformat() if exp_date else None
     ov_bd = business_days_overdue(exp_date, CUTOFF_DATE, 1) if (exp_date and root_code in ("COD_NOT_REMITTED", "SETTLEMENT_LATE", "PROVIDER_HOLD")) else 0
 
     audit_ids = {
@@ -610,8 +631,10 @@ def classify_order(
         "customer_payable_vnd": order["customer_payable_vnd"],
         "contractual_net_vnd": forecast["contractual_net_vnd"],
         "actual_settled_vnd": actual_received_vnd,
-        "expected_payout_date": exp_date_str,
-        "grace_deadline_date": grace_str,
+        "expected_payout_date": forecast["expected_payout_date"],
+        "indicative_payout_date": forecast["indicative_payout_date"],
+        "payout_date_basis": forecast["payout_date_basis"],
+        "grace_deadline_date": forecast["grace_deadline_date"],
         "days_overdue": ov_bd,
         "root_cause_code": root_code,
         "is_exception": is_exc,

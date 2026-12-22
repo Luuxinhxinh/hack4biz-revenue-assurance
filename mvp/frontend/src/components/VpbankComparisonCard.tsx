@@ -9,14 +9,6 @@ export interface VpbankComparisonCardProps {
   compact?: boolean;
 }
 
-function humanizeCopy(text: string, compact: boolean): string {
-  if (!compact) return text;
-  return text
-    .replace(/ORDER_MAPPING_ERROR/g, "gắn nhầm mã đơn")
-    .replace(/TRANSFER_UNMATCHED/g, "chuyển khoản thiếu mã")
-    .replace(/DUPLICATE_CAPTURE/g, "trừ tiền 2 lần");
-}
-
 export default function VpbankComparisonCard({
   alternatives,
   pricingPolicyNote,
@@ -27,17 +19,17 @@ export default function VpbankComparisonCard({
 
   return (
     <section
-      aria-label="Giải pháp đề xuất từ VPBank"
+      aria-label="Phương án VPBank để so sánh"
       className="space-y-4 rounded-xl border border-slate-200 bg-white p-5"
     >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-base font-semibold text-slate-900">
           {language === "en"
-            ? "Recommended VPBank Solutions"
-            : "Giải pháp đề xuất từ VPBank"}
+            ? "VPBank options to compare"
+            : "Phương án VPBank để so sánh"}
         </h3>
         <span className="rounded-full bg-[#e6f4ec] px-2.5 py-0.5 text-[11px] font-medium text-[#006837]">
-          VPBank SME
+          {language === "en" ? "For reference" : "Tham khảo"}
         </span>
       </div>
 
@@ -52,33 +44,23 @@ export default function VpbankComparisonCard({
                 <h4 className="text-sm font-bold text-[#006837]">
                   VPBank {alt.vpbank_product}
                 </h4>
-                <div className="flex flex-wrap gap-1">
-                  {alt.mapped_sandbox_rails.map((rail) => (
-                    <span
-                      key={rail}
-                      className="rounded bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600 ring-1 ring-slate-200"
-                    >
-                      {rail}
-                    </span>
-                  ))}
-                </div>
               </div>
 
               <dl className="space-y-2 text-xs leading-relaxed text-slate-700">
                 <div>
                   <dt className="inline font-semibold text-slate-900">
-                    {language === "en" ? "Replaces: " : "Thay thế: "}
+                    {language === "en" ? "What it does: " : "Làm được gì: "}
                   </dt>
                   <dd className="inline">
-                    {humanizeCopy(alt.comparison_with_top_choice, compact)}
+                    {alt.comparison_with_top_choice}
                   </dd>
                 </div>
                 <div>
                   <dt className="inline font-semibold text-[#006837]">
-                    {language === "en" ? "Key benefit: " : "Lợi ích chính: "}
-                  </dt>
+                    {language === "en" ? "Worth considering when:" : "Đáng cân nhắc khi:"}
+                  </dt>{" "}
                   <dd className="inline">
-                    {humanizeCopy(alt.what_makes_vpbank_better, compact)}
+                    {alt.what_makes_vpbank_better}
                   </dd>
                 </div>
                 {alt.breakeven_text && (
@@ -89,7 +71,7 @@ export default function VpbankComparisonCard({
                 {!compact && (
                   <div className="text-slate-500">
                     <dt className="inline font-medium">
-                      {language === "en" ? "Fee & SLA: " : "Phí & SLA: "}
+                      {language === "en" ? "Fee & SLA: " : "Phí và thời gian tiền về: "}
                     </dt>
                     <dd className="inline">
                       {alt.illustrative_fee_note} {alt.illustrative_sla_note}
@@ -106,7 +88,7 @@ export default function VpbankComparisonCard({
         {compact
           ? language === "en"
             ? "* Illustrative comparison — fees & SLAs follow VPBank's official published tariff (sandbox rates are never reused)."
-            : "* Giả định minh họa — biểu phí & SLA xác nhận theo biểu phí công bố chính thức của VPBank khi đăng ký (không dùng phí giả lập)."
+            : "* Chỉ để so sánh. Chưa có biểu phí và thời gian tiền về của VPBank, cần xác nhận khi đăng ký."
           : pricingPolicyNote}
       </p>
     </section>

@@ -2,12 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { OrderFinding, PriorityTier } from "@/lib/types";
-
-const vndFormatter = new Intl.NumberFormat("vi-VN");
-
-function formatVnd(value: number): string {
-  return `${vndFormatter.format(Math.round(value))} ₫`;
-}
+import { causeVi, formatVnd, proposalNoteVi, railVi } from "@/lib/vi";
 
 const TIER_ORDER: Record<PriorityTier, number> = {
   P0: 0,
@@ -24,29 +19,6 @@ const QUICK_JUMP_DEMOS = [
   { orderId: "ORD-01801", merchantId: "MCH-034", label: "ORD-01801 (Huỷ chưa hoàn P0)" },
 ];
 
-const ROOT_CAUSE_LABELS: Record<string, string> = {
-  FEE_NOT_ACCRUED: "Chưa hạch toán phí cổng",
-  FEE_OVERCHARGE: "Phí cao hơn hợp đồng",
-  STALE_FEE_SCHEDULE: "Nội bộ đang dùng biểu phí cũ",
-  SETTLEMENT_LATE: "Payout quá hạn",
-  REFUND_NOT_SYNCED: "Đã hoàn tiền nhưng sổ chưa đảo",
-  COD_NOT_REMITTED: "COD đã thu nhưng chưa nộp về",
-  TRANSFER_UNMATCHED: "Báo có chưa gắn được vào đơn",
-  DUPLICATE_CAPTURE: "Bị trừ tiền hai lần",
-  PARTIAL_PAYMENT: "Khách thanh toán thiếu",
-  PLATFORM_SUBSIDY_MISSING: "Chưa ghi trợ giá sàn",
-  COMMISSION_NOT_ACCRUED: "Chưa hạch toán hoa hồng sàn",
-  PROVIDER_HOLD: "Nhà cung cấp đang giữ tiền",
-  SHIPPING_OMITTED: "Payout thiếu tiền ship",
-  CHARGEBACK: "Bị ghi nợ tranh chấp thẻ",
-  CANCEL_NOT_REFUNDED: "Đơn hủy nhưng chưa hoàn khách",
-  ORDER_MAPPING_ERROR: "Gắn nhầm mã đơn",
-  FALSE_PAYMENT_SUCCESS: "POS báo thành công nhưng không có tiền",
-  CASH_DRAWER_SHORT: "Tiền mặt cuối ca bị thiếu",
-  WITHHOLDING_NOT_ACCRUED: "Chưa ghi khoản khấu trừ trên payout",
-  PAYOUT_NETTING: "Bị phạt payout dù giao đúng hạn",
-};
-
 const PRIORITY_META: { tier: PriorityTier; short: string; desc: string }[] = [
   {
     tier: "P0",
@@ -55,13 +27,13 @@ const PRIORITY_META: { tier: PriorityTier; short: string; desc: string }[] = [
   },
   {
     tier: "P1",
-    short: "Nguy cơ mất / chưa khớp",
-    desc: "COD quá hạn, payout chậm, gắn nhầm mã hoặc chuyển khoản lệch mã",
+    short: "Tiền shop gặp rủi ro",
+    desc: "COD chưa nộp, tiền về trễ hoặc bị giữ, phí thu cao, tranh chấp thẻ, khách trả thiếu, thiếu quỹ",
   },
   {
     tier: "P2",
-    short: "Đã trừ / thiếu quỹ",
-    desc: "Khoản đã ghi nhận thất thoát thực tế (tranh chấp thẻ, thiếu két)",
+    short: "Tiền chưa gắn đúng đơn",
+    desc: "Tiền đã về nhưng gắn nhầm đơn hoặc chuyển khoản thiếu mã đơn",
   },
   {
     tier: "P3",
@@ -72,10 +44,10 @@ const PRIORITY_META: { tier: PriorityTier; short: string; desc: string }[] = [
 
 const PRIORITY_TOOLTIPS: Record<PriorityTier, string> = {
   P0: "P0 · Tiền khách hàng (ưu tiên xử lý trước tiên)",
-  P1: "P1 · Tiền đang có nguy cơ mất hoặc chưa khớp đối tác",
-  P2: "P2 · Khoản đã bị trừ / thiếu quỹ thực tế",
+  P1: "P1 · Tiền shop đang gặp rủi ro",
+  P2: "P2 · Tiền chưa gắn đúng đơn",
   P3: "P3 · Chỉ sai ở sổ sách kế toán (tiền đã về đủ)",
-  NONE: "NONE · Đang chờ tiền về (IN_TRANSIT) hoặc đã khớp hoàn toàn",
+  NONE: "Đang chờ tiền về hoặc đã khớp hoàn toàn",
 };
 
 function priorityBadgeClass(tier: PriorityTier): string {
@@ -177,7 +149,6 @@ export default function TriageQueue({
   }, [orders]);
 
   const buildBatchDraftText = (cluster: (typeof batchClusters)[number]) => {
-    const tier = cluster.requiresL2 ? "L2_MAKER_CHECKER" : "L1_SINGLE";
     const orderLines = cluster.orders
       .map((o) => {
         const refs = [
@@ -192,12 +163,11 @@ export default function TriageQueue({
       .join("\n");
 
     return (
-      `[PROPOSAL_ONLY — CHỜ DUYỆT ${tier}]\n` +
-      `Tiêu đề: Hồ sơ khiếu nại / xử lý gộp ${cluster.orders.length} đơn (${cluster.provider} · ${ROOT_CAUSE_LABELS[cluster.rootCause] ?? cluster.rootCause})\n` +
-      `Tổng số tiền đề xuất: ${formatVnd(cluster.totalAmountVnd)}\n` +
-      `Bảo mật PDPL (Luật 91/2025/QH15): Đã ẩn toàn bộ PII người mua ([MASKED_BUYER], [MASKED_PHONE]).\n` +
-      `Danh sách đơn gộp (đã loại trừ đơn IN_TRANSIT):\n${orderLines}\n` +
-      `Ghi chú kiểm soát: Hệ thống chỉ tạo bản nháp gộp — yêu cầu ${cluster.requiresL2 ? "2 người khác nhau (Maker-Checker)" : "1 người có tên"} xác nhận trước khi gửi/hạch toán.`
+      `[BẢN NHÁP — cần ${cluster.requiresL2 ? "2 người duyệt khác nhau" : "1 người duyệt"}]\n` +
+      `Đề xuất xử lý gộp ${cluster.orders.length} đơn: ${cluster.provider}, ${causeVi(cluster.rootCause).toLowerCase()}\n` +
+      `Tổng số tiền: ${formatVnd(cluster.totalAmountVnd)}\n` +
+      `Danh sách đơn (không gồm đơn đang chờ tiền về):\n${orderLines}\n` +
+      `Thông tin người mua đã được ẩn. Hệ thống chỉ soạn nháp, không tự gửi hay ghi sổ.`
     );
   };
 
@@ -219,7 +189,8 @@ export default function TriageQueue({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Đơn hàng cần kiểm tra ({sortedOrders.length})
+            {onlyExceptions ? "Đơn hàng cần kiểm tra" : "Tất cả đơn hàng"} (
+            {sortedOrders.length})
           </h2>
         </div>
 
@@ -233,7 +204,7 @@ export default function TriageQueue({
               }}
               className="rounded-lg border border-[#008446]/40 bg-[#e6f4ec] px-3 py-1.5 text-xs font-semibold text-[#006837] transition-colors hover:bg-[#008446] hover:text-white"
             >
-              Khiếu nại gộp ({batchClusters.length} nhóm)
+              Xử lý gộp ({batchClusters.length} nhóm)
             </button>
           )}
 
@@ -314,8 +285,9 @@ export default function TriageQueue({
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 text-xs font-medium text-slate-500">
+          {/* On a phone every row becomes a small card, so nothing is cut off */}
+          <table className="block w-full text-left text-sm sm:table">
+            <thead className="hidden border-b border-slate-200 text-xs font-medium text-slate-500 sm:table-header-group">
               <tr>
                 <th className="py-2 pr-3">Mức độ</th>
                 <th className="py-2 pr-3">Mã đơn</th>
@@ -325,31 +297,30 @@ export default function TriageQueue({
                 <th className="py-2 text-right">Chi tiết</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="block divide-y divide-slate-100 sm:table-row-group">
               {visibleOrders.map((o) => {
                 const isTransit = o.root_cause_code === "IN_TRANSIT";
                 return (
                   <tr
                     key={o.order_id}
                     data-testid="triage-row"
-                    className="hover:bg-slate-50"
+                    className="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1.5 py-3 hover:bg-slate-50 sm:table-row"
                   >
-                    <td className="py-2.5 pr-3">
+                    <td className="order-1 sm:py-2.5 sm:pr-3">
                       <span
                         title={PRIORITY_TOOLTIPS[o.priority_tier] ?? o.priority_tier}
                         className={`inline-flex cursor-help rounded border px-2 py-0.5 text-xs font-semibold ${priorityBadgeClass(o.priority_tier)}`}
                       >
-                        {o.priority_tier}
+                        {o.priority_tier === "NONE" ? "—" : o.priority_tier}
                       </span>
                     </td>
-                    <td className="py-2.5 pr-3 font-mono text-xs font-semibold text-slate-900">
+                    <td className="order-2 font-mono text-xs font-semibold text-slate-900 sm:py-2.5 sm:pr-3">
                       {o.order_id}
                     </td>
-                    <td className="py-2.5 pr-3 text-xs text-slate-600">
-                      {o.channel_code}
-                      {o.provider_code ? ` · ${o.provider_code}` : ""}
+                    <td className="order-6 col-span-3 hidden text-xs text-slate-600 sm:table-cell sm:py-2.5 sm:pr-3">
+                      {o.provider_code ? railVi(o.channel_code, o.provider_code) : o.channel_code}
                     </td>
-                    <td className="py-2.5 pr-3 text-xs">
+                    <td className="order-4 col-span-2 text-xs sm:py-2.5 sm:pr-3">
                       {isTransit ? (
                         <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-800">
                           Chờ — Chưa cần xử lý
@@ -361,19 +332,18 @@ export default function TriageQueue({
                       ) : (
                         <div>
                           <span className="font-medium text-slate-800">
-                            {ROOT_CAUSE_LABELS[o.root_cause_code] ??
-                              o.root_cause_code}
+                            {causeVi(o.root_cause_code)}
                           </span>
                           {!compact && (
                             <p className="mt-0.5 text-slate-500">
-                              {o.reason_detail}
+                              {proposalNoteVi(o)}
                             </p>
                           )}
                         </div>
                       )}
                     </td>
                     <td
-                      className={`py-2.5 pr-3 text-right font-semibold tabular-nums text-xs ${
+                      className={`order-3 text-right font-semibold tabular-nums text-xs sm:py-2.5 sm:pr-3 ${
                         o.open_exposure_vnd < 0
                           ? "text-red-700"
                           : o.open_exposure_vnd > 0
@@ -383,7 +353,7 @@ export default function TriageQueue({
                     >
                       {formatVnd(o.open_exposure_vnd)}
                     </td>
-                    <td className="py-2.5 text-right">
+                    <td className="order-5 text-right sm:py-2.5">
                       <button
                         type="button"
                         onClick={() => onSelectOrder(o.order_id)}
@@ -420,17 +390,17 @@ export default function TriageQueue({
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Hồ sơ khiếu nại gộp theo nhóm lỗi"
+          aria-label="Xử lý gộp theo nhóm lỗi"
         >
           <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Khiếu nại / Xử lý gộp theo nhóm lỗi
+                  Xử lý gộp theo nhóm lỗi
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Tự động gom đơn cùng đối tác &amp; nguyên nhân (đã loại bỏ đơn
-                  IN_TRANSIT và che PII theo PDPL)
+                  Gom các đơn cùng đối tác và cùng nguyên nhân, không gồm đơn
+                  đang chờ tiền về. Thông tin người mua đã được ẩn.
                 </p>
               </div>
               <button
@@ -458,8 +428,7 @@ export default function TriageQueue({
                             {cluster.provider}
                           </span>
                           <span className="text-xs font-semibold text-slate-800">
-                            {ROOT_CAUSE_LABELS[cluster.rootCause] ??
-                              cluster.rootCause}
+                            {causeVi(cluster.rootCause)}
                           </span>
                           <span className="rounded-full bg-[#e6f4ec] px-2 py-0.5 text-[10px] font-semibold text-[#006837]">
                             {cluster.orders.length} đơn
@@ -471,7 +440,7 @@ export default function TriageQueue({
                                 : "bg-slate-200 text-slate-700"
                             }`}
                           >
-                            {cluster.requiresL2 ? "Duyệt L2 (2 người)" : "Duyệt L1"}
+                            {cluster.requiresL2 ? "2 người duyệt" : "1 người duyệt"}
                           </span>
                         </div>
                         <p className="mt-1 text-xs text-slate-600 tabular-nums">
@@ -505,7 +474,7 @@ export default function TriageQueue({
                       <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
                         <div className="flex items-center justify-between">
                           <span className="text-[11px] font-semibold text-slate-600">
-                            Bản nháp PROPOSAL_ONLY (đã che PII)
+                            Bản nháp, chưa gửi đi
                           </span>
                           <button
                             type="button"

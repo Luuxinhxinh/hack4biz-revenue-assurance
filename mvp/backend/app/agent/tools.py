@@ -264,9 +264,14 @@ def build_scoped_toolset(
             return {"error": "NOT_FOUND"}
         pays = engine.matched.get("payments_for_order", {}).get(order_id, [])
         mislinked = engine.matched.get("oms_mislinked_payments", {}).get(order_id, [])
+        ok = [p for p in pays if p.get("status") == "success"]
         return mask_order_payload({
             "order_id": order_id,
             "payments": list(pays),
+            # Ready-made totals, so the agent never has to add amounts up itself.
+            "success_count": len(ok),
+            "success_amount_total_vnd": sum(int(p.get("amount_vnd") or 0) for p in ok),
+            "success_net_total_vnd": sum(int(p.get("net_vnd") or 0) for p in ok),
             "mislinked_payments": list(mislinked),
         }, extra_pii_values=_raw_pii(order_id))
 
@@ -383,7 +388,7 @@ def build_scoped_toolset(
             engine.matched.get("cod_by_order", {}).get(order_id, []),
             engine.contract_idx,
         )
-        exp_str = fc.get("expected_payout_date")
+        exp_str = fc["expected_payout_date"] or fc["indicative_payout_date"]
         if not exp_str:
             return {
                 "order_id": order_id,
@@ -400,7 +405,9 @@ def build_scoped_toolset(
         return {
             "order_id": order_id,
             "cutoff_date": str(CUTOFF_DATE),
-            "expected_payout_date": exp_str,
+            "expected_payout_date": fc["expected_payout_date"],
+            # Set only when the provider holds the money or the payment is unconfirmed (no contract date applies).
+            "indicative_payout_date": fc["indicative_payout_date"],
             "grace_deadline_date": str(grace_d),
             "in_grace": not overdue and CUTOFF_DATE <= grace_d,
             "is_overdue": overdue,
@@ -431,7 +438,11 @@ def build_scoped_toolset(
                 (schedule_id, merchant_id, order_id, recheck_date, note, now_iso),
             )
             conn.commit()
-        return {"schedule_id": schedule_id, "order_id": order_id, "recheck_date": recheck_date, "status": "SCHEDULED"}
+        return {
+            "schedule_id": schedule_id, "order_id": order_id, "recheck_date": recheck_date,
+            # Only a date for the shop to look again. Nothing in this app runs on that day by itself.
+            "status": "DATE_NOTED", "runs_automatically": False,
+        }
 
     return {
         "get_order": get_order,

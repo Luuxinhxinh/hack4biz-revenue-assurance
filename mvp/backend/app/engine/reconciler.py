@@ -16,6 +16,27 @@ from .matcher import build_matched_evidence
 TIER_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3, "NONE": 4}
 
 
+# The sale or its payment still needs a person to confirm it, so it is not verified revenue yet.
+_UNCONFIRMED_SALE_CODES = {
+    "CASH_DRAWER_SHORT",
+    "CHARGEBACK",
+    "FALSE_PAYMENT_SUCCESS",
+    "ORDER_MAPPING_ERROR",
+    "PARTIAL_PAYMENT",
+    "TRANSFER_UNMATCHED",
+}
+
+
+def _entitled(received: int, in_transit: int, at_risk: int, customer_money: int) -> int:
+    """What the shop should end up with. Unlike the contract net, a cancelled order adds nothing."""
+    return received + in_transit + at_risk - customer_money
+
+
+def _due_date(r: dict[str, Any]) -> str:
+    """Start of ageing: contract date, else the internal follow-up date, else the order date."""
+    return r["expected_payout_date"] or r["indicative_payout_date"] or r["order_time"][:10]
+
+
 class ReconciliationEngine:
     """Deterministic engine running end-to-end across all 40 merchants and 2,400 orders."""
 
@@ -26,6 +47,7 @@ class ReconciliationEngine:
             r["root_cause_code"]: r for r in self.tables["root_causes"]
         }
         self.matched = build_matched_evidence(self.tables)
+        self.bank_lines_by_id = {b["statement_line_id"]: b for b in self.tables["bank_statement"]}
         self.results: list[dict[str, Any]] = []
         self.results_by_order: dict[str, dict[str, Any]] = {}
         self.results_by_merchant: dict[str, list[dict[str, Any]]] = {}
@@ -98,13 +120,7 @@ class ReconciliationEngine:
         adjustments = [
             adj
             for adj in self.matched["period_adjustments_by_merchant"].get(merchant_id, [])
-            if not (start_date or end_date)
-            or self._in_date_range(
-                adj.get("value_date") or adj.get("effective_date") or adj.get("period_date"),
-                start_date,
-                end_date,
-            )
-            or not (adj.get("value_date") or adj.get("effective_date") or adj.get("period_date"))
+            if not (start_date or end_date) or self._in_date_range(adj["settlement_date"], start_date, end_date)
         ]
         unassigned_cash = [
             cd
@@ -217,7 +233,7 @@ class ReconciliationEngine:
         for r in exceptions:
             if r["open_exposure_vnd"] == 0:
                 continue
-            ref_d = date.fromisoformat(r["expected_payout_date"] or r["order_time"][:10])
+            ref_d = date.fromisoformat(_due_date(r))
             age_days = max(0, (CUTOFF_DATE - ref_d).days)
             amt = abs(r["open_exposure_vnd"])
             if age_days <= age_short:
@@ -247,6 +263,8 @@ class ReconciliationEngine:
                 "received_vnd": 0,
                 "deductions_vnd": 0,
                 "open_exposure_vnd": 0,
+                "at_risk_vnd": 0,
+                "customer_money_vnd": 0,
                 "in_transit_vnd": 0,
                 "ageing_vnd": {"0_7d": 0, "8_30d": 0, "over_30d": 0},
             })
@@ -267,8 +285,11 @@ class ReconciliationEngine:
                     + r["breakdown"]["shipping_merchant_vnd"]
                 )
             c_obj["open_exposure_vnd"] += r["open_exposure_vnd"]
+            if r["is_exception"]:
+                c_obj["at_risk_vnd"] += max(0, r["open_exposure_vnd"])
+                c_obj["customer_money_vnd"] += max(0, -r["open_exposure_vnd"])
             if r["is_exception"] and r["open_exposure_vnd"] != 0:
-                ref_d = date.fromisoformat(r["expected_payout_date"] or r["order_time"][:10])
+                ref_d = date.fromisoformat(_due_date(r))
                 age_days = max(0, (CUTOFF_DATE - ref_d).days)
                 amt = abs(r["open_exposure_vnd"])
                 if age_days <= age_short:
@@ -284,6 +305,9 @@ class ReconciliationEngine:
                 ch_speeds.setdefault(ch, []).append(count_business_days_between(o_d, s_d))
 
         for ch, c_obj in by_channel.items():
+            c_obj["entitled_vnd"] = _entitled(
+                c_obj["received_vnd"], c_obj["in_transit_vnd"], c_obj["at_risk_vnd"], c_obj["customer_money_vnd"]
+            )
             c_obj["match_rate_pct"] = round(
                 (c_obj["clean_orders"] / c_obj["orders"] * 100) if c_obj["orders"] else 0.0, 1
             )
@@ -306,6 +330,7 @@ class ReconciliationEngine:
                 "total_gmv_vnd": total_gmv,
                 "total_customer_payable_vnd": total_customer_payable,
                 "total_contractual_net_vnd": total_contractual_net,
+                "entitled_vnd": _entitled(total_settled, in_transit_vnd, positive_exposure, excess_customer_money),
                 "total_settled_vnd": total_settled,
                 "total_deductions_vnd": total_deductions,
                 "effective_fee_pct": effective_fee_pct,
@@ -319,6 +344,33 @@ class ReconciliationEngine:
                 "period_adjustments_vnd": sum(x["amount_vnd"] for x in period_adj),
             },
             "channels": sorted(by_channel.values(), key=lambda x: x["gmv_vnd"], reverse=True),
+        }
+
+    def get_verified_revenue(self, merchant_id: str) -> dict[str, Any]:
+        """Sales a bank can rely on: delivered, paid in full, money received, nothing in dispute.
+
+        Every other order goes into exactly one excluded group, so the parts add up to gross sales.
+        """
+        excluded = {"cancelled_or_returned": 0, "money_not_received": 0, "needs_confirmation": 0}
+        verified: list[dict[str, Any]] = []
+        orders = self.results_by_merchant.get(merchant_id, [])
+        for r in orders:
+            if r["fulfillment_status"] in {"cancelled", "returned"}:
+                excluded["cancelled_or_returned"] += r["gmv_vnd"]
+            elif r["root_cause_code"] in _UNCONFIRMED_SALE_CODES:
+                excluded["needs_confirmation"] += r["gmv_vnd"]
+            elif r["fulfillment_status"] != "delivered" or r["actual_settled_vnd"] <= 0:
+                excluded["money_not_received"] += r["gmv_vnd"]
+            else:
+                verified.append(r)
+        return {
+            "gross_gmv_vnd": sum(r["gmv_vnd"] for r in orders),
+            "verified_gmv_vnd": sum(r["gmv_vnd"] for r in verified),
+            "verified_contractual_net_vnd": sum(r["contractual_net_vnd"] or 0 for r in verified),
+            # A second charge that must go back to the customer is not the shop's money.
+            "verified_received_vnd": sum(r["actual_settled_vnd"] + min(0, r["open_exposure_vnd"]) for r in verified),
+            "verified_order_ids": [r["order_id"] for r in verified],
+            "excluded": excluded,
         }
 
     def get_revenue_summary(

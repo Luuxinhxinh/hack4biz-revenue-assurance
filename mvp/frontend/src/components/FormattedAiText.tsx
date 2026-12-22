@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { plainVi } from "@/lib/vi";
 
 function renderInline(text: string): ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -31,7 +32,7 @@ export interface FormattedAiTextProps {
 }
 
 export default function FormattedAiText({ text }: FormattedAiTextProps) {
-  const lines = text.split("\n");
+  const lines = plainVi(text).split("\n");
 
   return (
     <div className="space-y-1.5 leading-relaxed">

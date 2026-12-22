@@ -107,7 +107,11 @@ def init_state_db(db_path: Path | None = None) -> sqlite3.Connection:
             checker_name TEXT,
             checker_note TEXT,
             checker_at TEXT,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            requested_by TEXT,
+            rejected_by TEXT,
+            reject_reason TEXT,
+            rejected_at TEXT
         );
 
         CREATE TABLE IF NOT EXISTS merchant_consents (
@@ -147,6 +151,11 @@ def init_state_db(db_path: Path | None = None) -> sqlite3.Connection:
             created_at TEXT NOT NULL
         );
     """)
+    # Databases saved before these columns existed keep working.
+    existing = {r["name"] for r in con.execute("PRAGMA table_info(approval_proposals)")}
+    for column in ("requested_by", "rejected_by", "reject_reason", "rejected_at"):
+        if column not in existing:
+            con.execute(f"ALTER TABLE approval_proposals ADD COLUMN {column} TEXT")
     con.commit()
     return con
 

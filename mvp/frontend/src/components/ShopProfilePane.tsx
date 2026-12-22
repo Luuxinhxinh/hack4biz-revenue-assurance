@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { Merchant } from "@/lib/types";
+import { businessTypeVi, formatVnd } from "@/lib/vi";
 
 export interface ShopProfilePaneProps {
   merchant: Merchant | null;
@@ -16,13 +17,13 @@ export interface ShopProfilePaneProps {
 
 function getInitials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return "HK";
+  if (words.length === 0) return "–";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
 }
 
 function maskAccount(raw?: string): string {
-  if (!raw || raw.length < 4) return "****9973";
+  if (!raw || raw.length < 4) return "—";
   return `****${raw.slice(-4)}`;
 }
 
@@ -138,7 +139,7 @@ export default function ShopProfilePane({
       {/* Top Pane Header (Kindred 58px pane-top) */}
       <div className="relative flex h-[54px] items-center justify-between border-b border-[#e9edeb] px-5">
         <span className="text-[13px] font-bold text-[#006837]">
-          &lsaquo; Shop Thịnh Vượng
+          Hồ sơ cửa hàng
         </span>
         <button
           type="button"
@@ -168,7 +169,7 @@ export default function ShopProfilePane({
               }}
               className="block w-full px-3.5 py-2 text-left text-xs text-slate-700 hover:bg-[#e6f4ec] hover:text-[#006837]"
             >
-              Đổi quán / 4 ca mẫu BGK
+              Đổi shop / đơn mẫu
             </button>
           </div>
         )}
@@ -185,12 +186,12 @@ export default function ShopProfilePane({
               {shopName}
             </h1>
             <p className="mt-1 text-[13px] text-[#59666c]">
-              {merchant?.business_type === "company"
-                ? "Doanh nghiệp SME"
-                : "Hộ kinh doanh cá thể"}
+              {businessTypeVi(merchant?.business_type)}
             </p>
             <p className="mt-0.5 text-[13px] font-medium text-[#45565e]">
-              {merchant?.bank_name ?? "VPBank"} · {maskAccount(merchant?.bank_account_no)}
+              {merchant?.bank_name
+                ? `${merchant.bank_name} · ${maskAccount(merchant.bank_account_no)}`
+                : "—"}
             </p>
           </div>
         </div>
@@ -227,7 +228,7 @@ export default function ShopProfilePane({
           >
             &#8964;
           </span>
-          <span>Thông tin hộ kinh doanh</span>
+          <span>Thông tin cửa hàng</span>
         </button>
 
         {aboutOpen && (
@@ -237,30 +238,28 @@ export default function ShopProfilePane({
                 Ngành nghề &amp; khu vực
               </label>
               <p className="text-[13px] leading-snug text-[#4b5960]">
-                {merchant?.industry_name ?? "Bán lẻ đa kênh"}
+                {merchant?.industry_name ?? "—"}
                 {merchant?.city ? ` · ${merchant.city}` : ""}
               </p>
             </div>
 
             <div>
               <label className="mb-1 block text-[12px] text-[#89949a]">
-                Kênh bán hàng kết nối
+                Kênh bán hàng
               </label>
               <p className="text-[13px] leading-snug text-[#4b5960]">
                 {merchant?.channels
                   ? String(merchant.channels).split("|").join(" · ")
-                  : "POS · QR · Giao vận"}
+                  : "—"}
               </p>
             </div>
 
             <div>
               <label className="mb-1 block text-[12px] text-[#89949a]">
-                Tiền bán đã đối soát
+                Tiền bán hàng đã nhận
               </label>
               <p className="text-[13px] font-semibold text-[#253038] tabular-nums">
-                {settledVnd !== undefined
-                  ? `${new Intl.NumberFormat("vi-VN").format(Math.round(settledVnd))} ₫`
-                  : "—"}
+                {formatVnd(settledVnd)}
               </p>
             </div>
 
