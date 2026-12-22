@@ -2,7 +2,7 @@
 
 **Cuộc thi:** Hack4Biz 2026 Mùa 1 — Vòng 2, Chủ đề 2 (*AI Merchant Revenue Assurance Agent – VPBank*)  
 **Phân khúc trọng tâm:** Hộ kinh doanh Việt Nam bán đa kênh không có kế toán chuyên trách, đồng thời chạy trọn vẹn trên toàn bộ **40 cửa hàng / 2.400 đơn hàng** (`01/09/2026` – `02/12/2026`, mốc chốt số liệu `2026-12-02 23:59:59 +07:00`).  
-**Công nghệ sử dụng:** **Next.js (App Router, TypeScript, Tailwind CSS)** + **Python FastAPI (Bộ máy đối soát chuẩn xác + SQLite kép)** + **Gemini API** (`gemini-3-flash-preview` qua `google-genai`, kèm chế độ dự phòng tự động khi mất mạng).  
+**Công nghệ sử dụng:** **Next.js (App Router, TypeScript, Tailwind CSS)** + **Python FastAPI (Bộ máy đối soát chuẩn xác + SQLite kép)** + **Gemini API** (`gemini-3.5-flash-lite` qua `google-genai`, kèm chế độ dự phòng tự động khi mất mạng).  
 **Tài liệu đã đồng bộ sẵn trong `deliverables/`:** **Deliverable 2 (`BRD.docx`)**, **Deliverable 3 (`Sơ đồ luồng nghiệp vụ As-Is & To-Be`)**, và **Deliverable 4 (`Use Cases & User Stories`)**.
 
 ---
@@ -48,7 +48,7 @@ hack4biz-revenue-assurance/
     │   │   ├── db.py                         # SQLite kép: dataset/data/revenue_assurance.sqlite (chỉ đọc) + app_state.sqlite (ghi)
     │   │   └── main.py                       # File khởi chạy FastAPI gắn routes_core + routes_ai
     │   ├── storage/                          # Lưu app_state.sqlite lúc chạy (duyệt, đồng ý, audit_logs; đã gitignore)
-    │   ├── .env.example                      # Cấu hình GEMINI_API_KEY, GEMINI_MODEL=gemini-2.5-flash, LLM_MODE=live|fallback
+    │   ├── .env.example                      # Cấu hình GEMINI_API_KEY, GEMINI_MODEL=gemini-3.5-flash-lite, LLM_MODE=live|fallback
     │   └── requirements.txt
     ├── frontend/                             # Giao diện Next.js (App Router, TypeScript, Tailwind, Recharts)
     │   └── src/
@@ -146,7 +146,7 @@ Mỗi đơn hàng đi qua đúng 1 chuỗi kiểm tra đơn trị (không chồn
 - **`DRAFT_CLAIM_PROMPT`**: Soạn mẫu khiếu nại gửi hãng vận chuyển/cổng thanh toán đã che PII (`ORD-00047`) hoặc phiếu hoàn tiền/hạch toán (`ORD-00373`).
 - **`CHANNEL_ADVISORY_PROMPT`**: Tóm tắt gợi ý tối ưu kênh thu tiền + so sánh trung thực VPBank (`MerchantQR`, `SoftPOS`, `SmartPOS`, `EcomPay`).
 - **`COPILOT_QA_PROMPT`**: Trả lời câu hỏi tự do của chủ quán chỉ dựa trên dữ liệu đã xác minh của đúng quán đó.
-- **Cấu hình chạy (`.env`):** `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3-flash-preview`, `LLM_MODE=live` (bắt buộc bật `live` khi quay **Video Demo** để chứng minh *Meaningful AI* chạy thật), tự động chuyển `fallback` nếu mất mạng hoặc hết quota lúc chấm trực tiếp.
+- **Cấu hình chạy (`.env`):** `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `LLM_MODE=live` (bắt buộc bật `live` khi quay **Video Demo** để chứng minh *Meaningful AI* chạy thật), tự động chuyển `fallback` nếu mất mạng hoặc hết quota lúc chấm trực tiếp.
 
 ### 3.3 Năm chốt chặn bắt buộc (§6.4) — Cài cứng trong `governance/`
 1. **Chỉ đề xuất, không tự thực thi:** Không có API hay tool nào tự gọi hoàn tiền, trả lời chargeback, ghi sổ kế toán, xóa nợ hay gửi khiếu nại ra ngoài.
@@ -215,7 +215,7 @@ Nói ngắn gọn: **Dương làm phần phân tích xem quán đang bị mất 
 1. **Backend — Tư vấn kênh & Bộ não AI (`engine/channel_advisor.py`, `agent/`, `api/routes_ai.py`):**
    - `channel_advisor.py`: **Soi từng kênh thu tiền của quán** (COD, thẻ, ví MoMo/ZaloPay, VietQR, Shopee/TikTok…) xem kênh nào phí cao, hay chậm tiền hoặc hay dính lỗi, rồi gợi ý *Giữ / Đổi nhà cung cấp / Thêm / Bớt kênh*. Nếu phương án tốt nhất không phải VPBank thì **phải gợi ý thêm sản phẩm VPBank gần nhất** (`MerchantQR`, `SoftPOS`, `SmartPOS`, `EcomPay`) và nói thật lý do khi nào nên dùng VPBank. **Lưu ý sống còn:** Không bao giờ lấy mức phí giả lập trong dataset gán cho VPBank — phải ghi rõ `[GIẢ ĐỊNH MINH HỌA — KHÔNG PHẢI BIỂU PHÍ VPBANK]`.
    - `prompts.py`: **Viết các câu lệnh mẫu (System Prompt)** cho Gemini: bắt buộc AI nói tiếng Việt/Anh bình dân cho chủ tiệm tạp hóa hiểu (không dùng thuật ngữ kế toán khó hiểu), không được tự bịa số tiền ngoài bảng tính sẵn, giữ nguyên token đã che tên khách, và từ chối nếu người dùng hỏi sang quán khác hoặc bảo AI tự chuyển tiền.
-   - `llm_service.py`: **Kết nối Gemini API thật (`gemini-3-flash-preview`)**, kiểm tra lại xem AI có bịa số hay trích dẫn sai mã đơn không, và làm **chế độ dự phòng tự động (`fallback`)**: lỡ đang thuyết trình mà hết quota hoặc mất mạng thì hệ thống vẫn tự trả lời được bằng mẫu câu có sẵn từ số liệu thật chứ không sập web.
+   - `llm_service.py`: **Kết nối Gemini API thật (`gemini-3.5-flash-lite`)**, kiểm tra lại xem AI có bịa số hay trích dẫn sai mã đơn không, và làm **chế độ dự phòng tự động (`fallback`)**: lỡ đang thuyết trình mà hết quota hoặc mất mạng thì hệ thống vẫn tự trả lời được bằng mẫu câu có sẵn từ số liệu thật chứ không sập web.
    - `routes_ai.py`: Mở các đường dẫn API để web lấy bảng tư vấn kênh + VPBank, bấm nút *"AI giải thích đơn này"*, bấm *"AI soạn sẵn thư khiếu nại"*, và gửi câu hỏi vào khung chat.
 2. **Frontend — 5 phần giao diện Dương dựng (`src/components/`):**
    - `ChannelAdvisorView.tsx` & `VpbankComparisonCard.tsx`: Màn hình so sánh hiệu quả các kênh thu tiền của quán và thẻ so sánh trực quan với giải pháp VPBank (`MerchantQR`, `SoftPOS` dùng ngay trên điện thoại không cần mua máy POS, `SmartPOS`, `EcomPay`).

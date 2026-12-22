@@ -192,7 +192,7 @@ def test_slice6_mch015_household_handles_unassigned_order_and_surfaces_merchantq
 def test_prompt_registry_contains_all_five_deliverable8_prompts():
     from app.agent.prompts import MODEL_CONFIG, PROMPT_REGISTRY
 
-    assert MODEL_CONFIG["model"] == "gemini-3-flash-preview"
+    assert MODEL_CONFIG["model"] == "gemini-3.5-flash-lite"
     expected_keys = {
         "SYSTEM_GUARDRAIL_PROMPT",
         "EXPLAIN_ORDER_PROMPT",
@@ -437,6 +437,7 @@ def test_slice9_missing_api_key_falls_back_cleanly_across_all_endpoints(
 ):
     monkeypatch.setenv("LLM_MODE", "live")
     monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEYS", "")
 
     app = create_app(state_db_path=tmp_path / "fallback.sqlite", llm_client=None, engine=shared_engine)
     fallback_client = _AutoSessionClient(app)

@@ -1,17 +1,14 @@
-"""AI Agent service orchestrating Gemini 2.5 Flash, citation/PII guardrails, and offline fallback."""
+"""AI Agent service orchestrating Gemini, citation/PII guardrails, and offline fallback."""
 
 from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
 from typing import Any
-
-from dotenv import load_dotenv
 
 from ..governance.pii_masker import mask_order_payload, mask_text
 
-_BACKEND_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+from .gemini_gateway import GeminiGateway, GeminiUnavailable, load_backend_env, load_gemini_keys, load_model_chain
 from .prompts import (
     DEFAULT_GEMINI_MODEL,
     MODEL_CONFIG,
@@ -621,27 +618,13 @@ def _fallback_chat_answer(
 class _GeminiGenAIClient:
     """Thin live adapter wrapping google-genai SDK for DEFAULT_GEMINI_MODEL."""
 
-    def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_MODEL):
-        from google import genai
-        from google.genai import types
-
-        self._client = genai.Client(api_key=api_key)
-        self._types = types
+    def __init__(self, api_keys: list[str], model: str = DEFAULT_GEMINI_MODEL):
+        self._keys = api_keys
         self.model = model
 
     def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> str:
-        config = self._types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=kwargs.get("temperature", MODEL_CONFIG["temperature"]),
-            top_p=kwargs.get("top_p", MODEL_CONFIG["top_p"]),
-            max_output_tokens=kwargs.get("max_output_tokens", MODEL_CONFIG["max_output_tokens"]),
-            thinking_config=self._types.ThinkingConfig(thinking_budget=0),
-        )
-        resp = self._client.models.generate_content(
-            model=self.model,
-            contents=user_prompt,
-            config=config,
-        )
+        gateway = GeminiGateway(self._keys, load_model_chain(self.model))
+        resp = gateway.generate(contents=user_prompt, system_instruction=system_prompt)
         text = getattr(resp, "text", None) or ""
         if not text.strip():
             raise RuntimeError("Empty response from Gemini API")
@@ -658,16 +641,11 @@ class AIService:
         api_key: str | None = None,
         model_name: str | None = None,
     ):
-        if _BACKEND_ENV_PATH.exists():
-            load_dotenv(dotenv_path=_BACKEND_ENV_PATH, override=False)
+        load_backend_env()
         self.model_name = model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
         self._explicit_client = llm_client
         self._configured_mode = (llm_mode or os.getenv("LLM_MODE", "")).strip().lower()
-        self._api_key = (
-            api_key
-            if api_key is not None
-            else os.getenv("GEMINI_API_KEY", "").strip()
-        )
+        self._api_keys = [api_key] if api_key else ([] if api_key is not None else load_gemini_keys())
         self._live_client: Any | None = None
 
     def _resolve_client(self) -> tuple[Any | None, str | None]:
@@ -675,12 +653,12 @@ class AIService:
             return None, "configured_fallback_mode"
         if self._explicit_client is not None:
             return self._explicit_client, None
-        if not self._api_key or self._api_key == "your_gemini_api_key_here":
+        if not self._api_keys:
             return None, "missing_gemini_api_key"
         if self._live_client is None:
             try:
                 self._live_client = _GeminiGenAIClient(
-                    api_key=self._api_key, model=self.model_name
+                    api_keys=self._api_keys, model=self.model_name
                 )
             except Exception as exc:
                 return None, f"gemini_init_error: {exc.__class__.__name__}"
@@ -712,7 +690,8 @@ class AIService:
             return cleaned, "live", None
         except Exception as exc:
             text = mask_text(fallback_fn(), raw_pii_values)
-            return text, "fallback", f"llm_runtime_error: {exc.__class__.__name__}"
+            reason = exc.reason if isinstance(exc, GeminiUnavailable) else exc.__class__.__name__
+            return text, "fallback", f"llm_runtime_error: {reason}"
 
     def advise_channels(
         self,

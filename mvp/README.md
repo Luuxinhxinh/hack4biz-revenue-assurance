@@ -2,7 +2,7 @@
 
 **Hack4Biz 2026 Season 1 — Round 2, Topic 2 (VPBank Merchant Revenue Assurance Agent)**  
 **Primary Persona:** Hộ kinh doanh (HKD) bán đa kênh — mặc định đăng nhập demo **`MCH-034` (*Tã Và Gấu*)**  
-**Model chuẩn hóa:** `gemini-3-flash-preview` (`temperature=0.0`, `max_output_tokens=2048`, `timeout_sec=30`)  
+**Model chuẩn hóa:** `gemini-3.5-flash-lite` (`temperature=0.0`, `max_output_tokens=8192`, `timeout_sec=30`; dự phòng `gemini-3.1-flash-lite`)  
 **Freeze Commit Hash:** `<pending final freeze commit before 22/12/2026 12:00>`
 
 ---
@@ -42,7 +42,7 @@
    ```
 3. Mở `http://127.0.0.1:3000`. Khi khởi động, giao diện tự gọi `POST /api/session` tạo phiên demo cho **`MCH-034` (*Tã Và Gấu*)**. Dùng nút **"Đăng nhập shop khác (demo)"** ở góc dưới bên trái để chuyển phiên giữa các cửa hàng hoặc nhảy nhanh 4 ca chấm thi.
 
-> **Lưu ý bảo mật:** Không commit file `.env` hay thư mục `mvp/backend/storage/`. File `.env.example` đã ghi sẵn `GEMINI_MODEL=gemini-3-flash-preview`.
+> **Lưu ý bảo mật:** Không commit file `.env` hay thư mục `mvp/backend/storage/`. File `.env.example` đã ghi sẵn `GEMINI_MODEL=gemini-3.5-flash-lite`.
 
 ---
 
@@ -65,7 +65,7 @@ Hệ thống tách 3 tầng theo hướng **Neuro-Symbolic + Human-in-the-Loop**
    - `consent.py`: Cổng đồng ý của chủ quán trước khi mở `financing-readiness` (`403` nếu chưa đồng ý).
 3. **Agent Loop & Verifier (`mvp/backend/app/agent/`):**
    - `tools.py`: 12 công cụ closure-locked read-only / draft-only (0 write tool, 0 SQL tự do, ép cứng `merchant_id`).
-   - `agent_loop.py` + `scripted_agent.py`: Điều tra đa bước (tối đa 10 tool call), tạo giả thuyết bị bác bỏ & được xác nhận, hỗ trợ live Gemini và fallback có kiểm soát.
+   - `agent_loop.py` + `scripted_agent.py`: Điều tra đa bước (tối đa 10 tool call), tạo giả thuyết bị bác bỏ & được xác nhận, khi live thì Gemini tự chọn công cụ và không nhìn thấy kết luận của engine; `gemini_gateway.py` lo đổi key, đổi model, timeout và trả `fallback_reason`.
    - `verifier.py`: Kiểm tra tự động 7 chốt `V1–V7` (`UNSUPPORTED_NUMBER`, `UNKNOWN_EVIDENCE`, `CODE_MISMATCH`, `EXPOSURE_MISMATCH`, `EXECUTION_CLAIM`, `PII_LEAK`, `ACTION_ON_NO_LOSS`).
    - `llm_service.py`: Guardrail chặn yêu cầu thực thi trực tiếp (kể cả câu tiếng Việt mệnh lệnh ngắn như `"Hoàn tiền cho khách đơn ORD-01801 đi"`).
 

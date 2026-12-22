@@ -89,6 +89,12 @@ PARAMS: dict[str, dict[str, Any]] = {
         "reason": "Timeout mỗi lần gọi LLM; quá hạn sẽ trả needs_human/fallback an toàn.",
         "source": "Giả định của đội (R5)",
     },
+    "agent_total_budget_sec": {
+        "value": 45,
+        "unit": "giây",
+        "reason": "Tổng thời gian cho một lượt điều tra, gồm mọi lần gọi lại; hết giờ thì chuyển sang chế độ dự phòng.",
+        "source": "Giả định của đội (R5)",
+    },
     "session_ttl_hours": {
         "value": 8,
         "unit": "giờ",

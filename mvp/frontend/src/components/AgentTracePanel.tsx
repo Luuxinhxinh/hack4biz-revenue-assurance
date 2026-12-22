@@ -11,6 +11,20 @@ export interface AgentTracePanelProps {
   disabled?: boolean;
 }
 
+const FALLBACK_REASON_VI: Record<string, string> = {
+  CONFIGURED_SCRIPTED: "hệ thống đang tắt chế độ AI (LLM_MODE)",
+  NO_API_KEY: "chưa cấu hình API key",
+  INVALID_KEY: "API key không hợp lệ",
+  RATE_LIMITED: "hết hạn mức gọi AI, thử lại sau khoảng 1 phút",
+  TIMEOUT: "AI phản hồi quá chậm",
+  TIME_BUDGET: "quá thời gian cho phép của một lượt điều tra",
+  SERVER_ERROR: "máy chủ AI đang quá tải",
+  NETWORK_ERROR: "không kết nối được tới máy chủ AI",
+  TRUNCATED: "câu trả lời của AI bị cắt giữa chừng",
+  BAD_ANSWER: "AI trả lời sai định dạng",
+  REQUEST_REJECTED: "máy chủ AI từ chối yêu cầu",
+};
+
 export default function AgentTracePanel({
   merchantId,
   orderId,
@@ -98,6 +112,19 @@ export default function AgentTracePanel({
                 : "Chế độ dự phòng, không gọi AI"}
             </span>
           </div>
+
+          {result.mode === "scripted" && (
+            <p
+              role="status"
+              className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 leading-relaxed text-amber-900"
+            >
+              Lượt này không dùng AI:{" "}
+              {FALLBACK_REASON_VI[result.fallback_reason ?? ""] ??
+                "không rõ lý do"}
+              . Các bước chạy theo kịch bản cố định và kết luận lấy từ bộ máy
+              đối soát.
+            </p>
+          )}
 
           <p className="rounded-md border border-slate-200 bg-white px-3 py-2 leading-relaxed text-slate-800">
             {result.explanation_vi}

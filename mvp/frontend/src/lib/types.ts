@@ -425,6 +425,8 @@ export interface OrderInvestigateResponse {
   owner_role: string | null;
   mode: "live" | "scripted";
   model: string;
+  /** Why the scripted path ran instead of Gemini; null on a live run. */
+  fallback_reason?: string | null;
   approval_tier?: ApprovalTier;
   requires_dual_approval?: boolean;
   verifier: {
