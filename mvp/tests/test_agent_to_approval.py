@@ -79,6 +79,30 @@ def test_agreeing_agent_attaches_its_action_and_evidence_to_the_proposal(client)
     assert review["evidence"] == ["PAY-001799", "STL-01460"]
 
 
+def test_action_text_with_another_amount_is_not_put_in_the_proposal(client):
+    """898.048 is what the shop holds after fees; the customer must get 1.024.000 back."""
+    text = "Hoàn tiền 898048 VND cho khách vì đơn ORD-01801 đã hủy (PAY-001799)."
+    _investigate(client, FakeAgent(proposed_actions=[{"type": "refund", "target": "merchant_finance", "text": text}]))
+    url = f"{URL}/orders/{ORDER}/investigations"
+    before = client.get(url, headers=_as(client, "Lan", "owner")).json()["agent_review"]
+    after = _create(client)["agent_review"]
+    for review in (before, after):
+        assert review["outcome"] == "AGREED"  # cause and exposure are still right
+        assert review["action_text"] == ""
+
+
+def test_action_text_may_mention_other_amounts_next_to_the_right_one(client):
+    text = "Hoàn khách 1.024.000đ (shop đang giữ 898.048đ sau phí) theo PAY-001799."
+    _investigate(client, FakeAgent(proposed_actions=[{"type": "refund", "target": "merchant_finance", "text": text}]))
+    assert _create(client)["agent_review"]["action_text"] == text
+
+
+def test_agent_is_told_to_refund_what_the_customer_paid():
+    from app.agent.prompts import AGENT_INVESTIGATION_PROMPT
+
+    assert "hoàn khách đúng số khách đã trả" in AGENT_INVESTIGATION_PROMPT
+
+
 def test_engine_still_decides_amount_and_number_of_approvers(client):
     _investigate(client, FakeAgent())
     proposal = _create(client)

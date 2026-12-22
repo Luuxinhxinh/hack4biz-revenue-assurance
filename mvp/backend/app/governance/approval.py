@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from ..agent.verifier import extract_claimed_numbers
 from ..engine.labels import proposal_note_vi
 from .pii_masker import mask_order_payload
 
@@ -84,7 +85,7 @@ def list_audit_logs(conn: sqlite3.Connection, merchant_id: str) -> list[dict[str
 
 
 def latest_agent_review(
-    conn: sqlite3.Connection, merchant_id: str, order_id: str
+    conn: sqlite3.Connection, merchant_id: str, order_id: str, action_amount_vnd: int
 ) -> dict[str, Any] | None:
     """The newest AI investigation of this order, judged against the engine by the verifier.
 
@@ -104,6 +105,10 @@ def latest_agent_review(
             continue
         agreed = d.get("status") == "concluded" and bool(d.get("verifier_passed"))
         texts = [str(a.get("text") or "").strip() for a in d.get("proposed_actions") or []]
+        action_text = " ".join(t for t in texts if t)
+        amounts = extract_claimed_numbers(action_text)
+        # "Refund 898.048" on a 1.024.000 proposal would mislead the approver, so drop such text.
+        names_wrong_amount = bool(amounts) and abs(action_amount_vnd) not in amounts
         return {
             "investigation_id": row["audit_id"],
             "investigated_at": row["created_at"],
@@ -113,7 +118,7 @@ def latest_agent_review(
             "exposure_vnd": d.get("exposure_vnd"),
             "failed_rules": d.get("failed_rules") or [],
             # Unverified text and record IDs must not look like evidence.
-            "action_text": " ".join(t for t in texts if t) if agreed else "",
+            "action_text": action_text if agreed and not names_wrong_amount else "",
             "evidence": (d.get("evidence") or []) if agreed else [],
         }
     return None
@@ -252,7 +257,7 @@ def create_proposal(
                     f"'{live['proposal_id']}' ({live['status']})."
                 ),
             )
-        review = latest_agent_review(conn, merchant_id, order_id)
+        review = latest_agent_review(conn, merchant_id, order_id, action_amount_vnd)
         masked_evidence = {**mask_order_payload(finding), "agent_review": review}
         conn.execute(
             """
@@ -333,7 +338,7 @@ def _approve_locked(
         raise HTTPException(status_code=409, detail=f"Proposal '{proposal_id}' is already {status}")
 
     # Checked again at approval time: the agent may have run after the proposal was created.
-    review = latest_agent_review(conn, merchant_id, row["order_id"])
+    review = latest_agent_review(conn, merchant_id, row["order_id"], row["action_amount_vnd"])
     if review and review["outcome"] == "NEEDS_REVIEW" and len(note) < MIN_REVIEW_REASON_CHARS:
         raise HTTPException(
             status_code=409,
@@ -429,7 +434,7 @@ def reject_proposal(
             actor=approver,
             details=_decision_details(
                 row,
-                latest_agent_review(conn, merchant_id, row["order_id"]),
+                latest_agent_review(conn, merchant_id, row["order_id"], row["action_amount_vnd"]),
                 previous_status=status,
                 new_status="REJECTED",
                 note=reason,

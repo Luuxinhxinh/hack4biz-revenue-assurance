@@ -306,6 +306,7 @@ export function plainVi(text: string): string {
     .replace(/\[MASKED_EMAIL\]/g, "[email đã ẩn]")
     .replace(/\[MASKED_PII\]/g, "[đã ẩn]")
     .replace(/\d{1,3}(?:,\d{3})+(?=\s*(?:VNĐ|VND|đ|₫)(?!\p{L}))/gu, (n) => n.replaceAll(",", "."))
+    .replace(/(?<![\d.,-])\d{4,}(?=\s*(?:VNĐ|VND|đ|₫)(?!\p{L}))/gu, (n) => n.replace(/\B(?=(\d{3})+$)/g, "."))
     .replace(/(\d{1,3}(?:\.\d{3})+)\s*(?:VNĐ|VND|đ|₫)(?!\p{L})/gu, "$1 ₫")
     .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, "$3/$2/$1");
 }

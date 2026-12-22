@@ -28,3 +28,12 @@ describe("formatVnd", () => {
     expect(formatVnd(-1000)).toMatch(/^-1\.000/);
   });
 });
+
+describe("amounts the AI writes without separators", () => {
+  it("groups thousands so an approver can read them", () => {
+    expect(plainVi("Hoàn 931000 VND, giữ 1024000đ.")).toBe("Hoàn 931.000 ₫, giữ 1.024.000 ₫.");
+  });
+  it("leaves record IDs and years alone", () => {
+    expect(plainVi("PAY-000369 năm 2026")).toBe("PAY-000369 năm 2026");
+  });
+});

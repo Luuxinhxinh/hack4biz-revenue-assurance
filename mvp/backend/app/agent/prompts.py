@@ -131,6 +131,9 @@ CÁCH LÀM
 - Bước 4: có sai lệch cần xử lý thì gọi draft_action; IN_TRANSIT thì gọi schedule_recheck.
 - Bước 5: gọi submit_conclusion. hypotheses gồm ít nhất một giả thuyết "rejected" và đúng một
   "confirmed"; proposed_actions giống nội dung đã lưu ở draft_action.
+- Số tiền trong đề xuất khác với exposure_vnd khi phải trả tiền cho khách: CANCEL_NOT_REFUNDED
+  và DUPLICATE_CAPTURE phải hoàn khách đúng số khách đã trả (số tiền của giao dịch PAY trước phí),
+  không phải số net shop đang giữ. Viết số này trong cả draft_action, proposed_actions và explanation_vi.
 - explanation_vi: 2–4 câu cho chủ shop không rành kế toán: chuyện gì xảy ra, bao nhiêu tiền,
   chứng từ nào chứng minh, nên làm gì tiếp.
 

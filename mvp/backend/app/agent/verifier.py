@@ -73,7 +73,7 @@ def _collect_ids_from_obj(obj: Any, out: set[str]) -> None:
             _collect_ids_from_obj(item, out)
 
 
-def _extract_claimed_numbers(text: str) -> set[int]:
+def extract_claimed_numbers(text: str) -> set[int]:
     nums: set[int] = set()
     # Skip ISO dates like 2026-12-02 or 2026
     scrubbed = re.sub(r"\b20\d{2}-\d{2}-\d{2}\b", " ", text)
@@ -107,7 +107,7 @@ def verify_agent_result(
         [str(agent_result.get("explanation_vi") or ""), *(str(a.get("text") or "") for a in actions)]
     )
     serialized_for_nums = explanation + " " + json.dumps(agent_result.get("exposure_vnd", 0))
-    claimed_nums = _extract_claimed_numbers(serialized_for_nums)
+    claimed_nums = extract_claimed_numbers(serialized_for_nums)
     bad_nums = sorted(n for n in claimed_nums if n not in allowed_nums)
     v1_ok = len(bad_nums) == 0
 
@@ -172,7 +172,7 @@ def verify_text_output(
     _collect_numbers_from_obj(context_obj, allowed_nums)
     _collect_ids_from_obj(context_obj, allowed_ids)
 
-    bad_nums = sorted(n for n in _extract_claimed_numbers(text) if n not in allowed_nums)
+    bad_nums = sorted(n for n in extract_claimed_numbers(text) if n not in allowed_nums)
     v1_ok = len(bad_nums) == 0
 
     claimed_ids: set[str] = set()

@@ -196,7 +196,7 @@ def get_order_investigations(
 ) -> dict[str, Any]:
     """R2.6: Return previous AGENT_INVESTIGATION audit log entries for this order."""
     enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
-    require_merchant_order(engine, merchant_id, order_id)
+    finding = require_merchant_order(engine, merchant_id, order_id)
     logs = [
         lg for lg in list_audit_logs(conn, merchant_id)
         if lg["event_type"] == "AGENT_INVESTIGATION" and lg["order_id"] == order_id
@@ -205,7 +205,9 @@ def get_order_investigations(
         "merchant_id": merchant_id,
         "order_id": order_id,
         "count": len(logs),
-        "agent_review": latest_agent_review(conn, merchant_id, order_id),
+        "agent_review": latest_agent_review(
+            conn, merchant_id, order_id, int(finding.get("action_amount_vnd") or 0)
+        ),
         "investigations": logs,
     }
 
