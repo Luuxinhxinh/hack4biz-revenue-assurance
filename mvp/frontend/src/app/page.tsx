@@ -24,16 +24,18 @@ import type {
 } from "@/lib/types";
 import {
   DEMO_CASE_SHORTCUTS,
+  PORTAL_MENUS,
   SHOP_CENTER_TABS,
-  VP_HO_KINH_DOANH_MENUS,
-  VP_SEGMENTS,
+  type PortalMenuId,
   type ShopSubTabId,
-  type VpMenuId,
-} from "@/lib/vpbankPortalData";
+} from "@/lib/portalData";
+import { businessTypeVi, formatVnd } from "@/lib/vi";
 import OverviewDashboard from "@/components/OverviewDashboard";
 import TriageQueue from "@/components/TriageQueue";
 import ForensicDrawer from "@/components/ForensicDrawer";
 import ApprovalModal from "@/components/ApprovalModal";
+import ApprovalsPane from "@/components/ApprovalsPane";
+import AuditLogPane from "@/components/AuditLogPane";
 import ConsentModal from "@/components/ConsentModal";
 import ChannelAdvisorView from "@/components/ChannelAdvisorView";
 import FloatingAiBot from "@/components/FloatingAiBot";
@@ -57,7 +59,7 @@ const PERIOD_OPTIONS: {
   startDate?: string;
   endDate?: string;
 }[] = [
-  { id: "all", label: "Toàn kỳ (09–12/2026)" },
+  { id: "all", label: "Toàn kỳ: 01/09 – 02/12/2026" },
   { id: "2026-09", label: "Tháng 09/2026", startDate: "2026-09-01", endDate: "2026-09-30" },
   { id: "2026-10", label: "Tháng 10/2026", startDate: "2026-10-01", endDate: "2026-10-31" },
   { id: "2026-11", label: "Tháng 11/2026", startDate: "2026-11-01", endDate: "2026-11-30" },
@@ -68,7 +70,7 @@ const PERIOD_OPTIONS: {
 
 function getInitials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return "HK";
+  if (words.length === 0) return "–";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
 }
@@ -80,7 +82,7 @@ export default function HomePage() {
   const [merchantId, setMerchantId] = useState<string>("");
   const [sessionReady, setSessionReady] = useState<boolean>(false);
 
-  const [activeMenu, setActiveMenu] = useState<VpMenuId>("shop");
+  const [activeMenu, setActiveMenu] = useState<PortalMenuId>("shop");
   const [centerTab, setCenterTab] = useState<ShopSubTabId>("overview");
   const [periodId, setPeriodId] = useState<PeriodId>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -94,6 +96,7 @@ export default function HomePage() {
 
   const [selectedOrder, setSelectedOrder] = useState<OrderFinding | null>(null);
   const [approvalOrder, setApprovalOrder] = useState<OrderFinding | null>(null);
+  const [openedProposal, setOpenedProposal] = useState<ApprovalProposal | null>(null);
 
   const [aiLanguage, setAiLanguage] = useState<AiLanguage>("vi");
   const privacyMode = true;
@@ -161,18 +164,16 @@ export default function HomePage() {
     };
   }, [loginDemoMerchant]);
 
-  const currentMerchant = useMemo(
-    () =>
-      (merchants.find((m) => m.merchant_id === merchantId) as
-        | Merchant
-        | undefined) ?? null,
-    [merchants, merchantId]
-  );
+  // The public login list has no bank or channel details; the shop's own profile does.
+  const currentMerchant = useMemo<Merchant | null>(() => {
+    if (overview?.merchant.merchant_id === merchantId) return overview.merchant;
+    return (merchants.find((m) => m.merchant_id === merchantId) as
+      | Merchant
+      | undefined) ?? null;
+  }, [overview, merchants, merchantId]);
 
   const shopName =
-    (currentMerchant?.trade_name as string | undefined) ||
-    (currentMerchant?.legal_name as string | undefined) ||
-    "Tã Và Gấu";
+    currentMerchant?.trade_name || currentMerchant?.legal_name || "Cửa hàng";
 
   const activePeriod = useMemo(
     () => PERIOD_OPTIONS.find((p) => p.id === periodId) ?? PERIOD_OPTIONS[0],
@@ -200,7 +201,7 @@ export default function HomePage() {
         setNonSales(ns);
         setOrders(ord.orders);
         setApprovals(apr.proposals);
-        setAuditLogs(aud.audit_logs);
+        setAuditLogs([...aud.audit_logs].reverse()); // newest first
       } catch (err: unknown) {
         setError(
           err instanceof Error ? err.message : "Không thể tải dữ liệu đối soát"
@@ -276,7 +277,7 @@ export default function HomePage() {
     }
   };
 
-  const handleVpMenuClick = (menuId: VpMenuId) => {
+  const handleVpMenuClick = (menuId: PortalMenuId) => {
     setError(null);
     setActiveMenu(menuId);
     if (menuId === "payment") setCenterTab("channels");
@@ -287,54 +288,36 @@ export default function HomePage() {
   };
 
   const exceptionCount = overview?.summary.exception_orders ?? 0;
+  const pendingCount = approvals.filter((p) => p.status.startsWith("PENDING")).length;
+  /** An order has at most one proposal that was not rejected. */
+  const liveProposal = (orderId: string | undefined) =>
+    approvals.find((p) => p.order_id === orderId && p.status !== "REJECTED") ?? null;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#f3f5f4] text-[#253038] lg:h-screen lg:overflow-hidden">
-      {/* 1. Masthead (48px — Kindred dark top chrome in VPBank Deep Prosperity Green) */}
       <header className="flex h-12 shrink-0 items-center justify-between bg-[#004a27] px-5 text-[#edf3f5]">
         <div className="flex items-center gap-5">
           {/* Brand Logo */}
           <div className="flex items-center gap-2 text-[17px] font-bold tracking-tight">
             <svg viewBox="0 0 32 32" className="h-6 w-6 shrink-0" aria-hidden="true">
+              <rect x="2" y="2" width="28" height="28" rx="8" fill="#00b74f" />
               <path
-                d="M16 3C13.5 9 12 13 16 17C20 13 18.5 9 16 3Z"
-                fill="#e30613"
-              />
-              <path
-                d="M6 10C10.5 11.5 13.5 14 15.5 18C11 17.5 8 15 6 10Z"
-                fill="#e30613"
-              />
-              <path
-                d="M26 10C21.5 11.5 18.5 14 16.5 18C21 17.5 24 15 26 10Z"
-                fill="#e30613"
-              />
-              <path
-                d="M5 20C10 20.5 14 22.5 16 27C11 26.5 7.5 24 5 20Z"
-                fill="#00b74f"
-              />
-              <path
-                d="M27 20C22 20.5 18 22.5 16 27C21 26.5 24.5 24 27 20Z"
-                fill="#6fc1b6"
+                d="M9 16.5l4.5 4.5L23 11.5"
+                fill="none"
+                stroke="#ffffff"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               />
             </svg>
-            <span>VPBank CommCredit</span>
+            <span>RevAssure AI</span>
           </div>
 
-          {/* VPBank Segment Pills (vpbank.com.vn/ho-kinh-doanh) */}
-          <div className="hidden items-center gap-3 text-xs md:flex">
-            {VP_SEGMENTS.map((seg) => (
-              <span
-                key={seg.id}
-                className={
-                  seg.active
-                    ? "rounded-full bg-[#00b74f] px-2.5 py-0.5 font-semibold text-white"
-                    : "text-emerald-100/70"
-                }
-              >
-                {seg.label}
-              </span>
-            ))}
-          </div>
+          {currentMerchant && (
+            <span className="hidden rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-medium text-emerald-50 md:inline">
+              {businessTypeVi(currentMerchant.business_type)}
+            </span>
+          )}
         </div>
 
         {/* Right Masthead Actions (Gọn/Đầy đủ, VI/EN, Logged-in Shop Chip) */}
@@ -417,13 +400,12 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* 2. Primary Navigation Row (60px — VPBank Hộ Kinh Doanh Menu + Search) */}
       <nav
-        aria-label="Menu Hộ kinh doanh VPBank"
+        aria-label="Menu chính"
         className="flex h-[58px] shrink-0 items-center gap-5 bg-[#006837] px-5 text-[#e6f3ec] shadow-[inset_0_-1px_rgba(255,255,255,0.08)] sm:px-7"
       >
         <div className="flex items-center gap-5 overflow-x-auto">
-          {VP_HO_KINH_DOANH_MENUS.map((item) => {
+          {PORTAL_MENUS.map((item) => {
             const active = activeMenu === item.id;
             return (
               <button
@@ -437,11 +419,6 @@ export default function HomePage() {
                 }`}
               >
                 <span>{item.label}</span>
-                {item.badge && (
-                  <span className="hidden rounded-full bg-[#00b74f] px-2 py-0.5 text-[10px] font-bold text-white md:inline">
-                    {item.badge}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -495,7 +472,7 @@ export default function HomePage() {
             <div>
               <p className="text-sm font-semibold text-[#253038]">{shopName}</p>
               <p className="text-xs text-[#59666c]">
-                {currentMerchant?.bank_name ?? "VPBank"} · Cần xử lý{" "}
+                {currentMerchant?.bank_name ?? "—"} · Cần xử lý{" "}
                 <strong className="text-[#006837]">{exceptionCount}</strong> đơn
               </p>
             </div>
@@ -509,7 +486,6 @@ export default function HomePage() {
           </button>
         </div>
 
-        {/* Left Pane: Logged-in Household Business Profile (Desktop) */}
         <div className="hidden lg:contents">
           <ShopProfilePane
             merchant={currentMerchant}
@@ -537,13 +513,13 @@ export default function HomePage() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <span className="rounded-full bg-[#e6f4ec] px-2.5 py-0.5 text-[11px] font-semibold text-[#008446]">
-                      Tài khoản VPBank CommCredit
+                      Tài khoản nhận tiền
                     </span>
                     <h2 className="mt-2 text-lg font-semibold text-[#253038]">
                       {currentMerchant?.legal_name ?? shopName}
                     </h2>
                     <p className="mt-0.5 text-xs text-[#6c787f]">
-                      Ngân hàng nhận tiền: {currentMerchant?.bank_name ?? "VPBank"}
+                      Ngân hàng: {currentMerchant?.bank_name ?? "—"}
                     </p>
                   </div>
                   <button
@@ -554,57 +530,20 @@ export default function HomePage() {
                     }}
                     className="rounded bg-[#008446] px-4 py-2 text-xs font-semibold text-white hover:bg-[#006837]"
                   >
-                    Mở Đối soát doanh thu AI &rarr;
+                    Mở đối soát doanh thu &rarr;
                   </button>
                 </div>
 
                 <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2">
                   <div>
                     <span className="block text-[11px] font-bold uppercase tracking-wider text-[#6f797e]">
-                      Tiền đã về tài khoản
+                      Tiền đã nhận (gồm tiền mặt)
                     </span>
                     <strong className="mt-1.5 block text-lg font-bold text-[#008446] tabular-nums">
-                      {overview
-                        ? `${new Intl.NumberFormat("vi-VN").format(
-                            Math.round(overview.summary.total_settled_vnd)
-                          )} ₫`
-                        : "—"}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="block text-[11px] font-bold uppercase tracking-wider text-[#6f797e]">
-                      Tiện ích đi kèm
-                    </span>
-                    <strong className="mt-1.5 block text-sm font-medium text-[#253038]">
-                      Super Sinh Lời &amp; Loa Thịnh Vượng
+                      {formatVnd(overview?.summary.total_settled_vnd)}
                     </strong>
                   </div>
                 </div>
-              </article>
-            </div>
-          ) : activeMenu === "card" ? (
-            <div className="p-6 sm:p-7">
-              <article className="rounded-[5px] border border-[#e1e6e3] bg-[#fafbf9] p-6 shadow-[0_8px_28px_-24px_rgba(25,44,36,0.40)]">
-                <span className="rounded-full bg-[#e6f4ec] px-2.5 py-0.5 text-[11px] font-semibold text-[#008446]">
-                  Thẻ kinh doanh &amp; SoftPOS
-                </span>
-                <h2 className="mt-2 text-lg font-semibold text-[#253038]">
-                  VPBank CommCredit &amp; Chạm nhận thẻ trên điện thoại
-                </h2>
-                <p className="mt-1.5 text-sm text-[#59666c]">
-                  Hoàn tiền chi phí vận hành và biến điện thoại NFC thành máy
-                  chấp nhận thẻ không tiếp xúc với sao kê đối soát minh bạch.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveMenu("shop");
-                    setCenterTab("channels");
-                  }}
-                  className="mt-4 rounded bg-[#008446] px-4 py-2 text-xs font-semibold text-white hover:bg-[#006837]"
-                >
-                  So sánh phí &amp; giải pháp VPBank &rarr;
-                </button>
               </article>
             </div>
           ) : (
@@ -633,34 +572,37 @@ export default function HomePage() {
                           {exceptionCount}
                         </span>
                       )}
+                      {tab.id === "approvals" && pendingCount > 0 && (
+                        <span className="rounded-full bg-amber-100 px-1.5 py-0.2 text-[10px] font-bold text-amber-900 tabular-nums">
+                          {pendingCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
-
-                <div className="ml-auto flex items-center gap-2 pb-1.5 pl-3">
-                  <label
-                    htmlFor="period-select"
-                    className="hidden text-[11px] font-medium text-[#6f7a7f] sm:inline"
-                  >
-                    Kỳ đối soát:
-                  </label>
-                  <select
-                    id="period-select"
-                    aria-label="Chọn kỳ đối soát theo tháng hoặc quý"
-                    value={periodId}
-                    onChange={(e) => setPeriodId(e.target.value as PeriodId)}
-                    className="rounded border border-[#d6deda] bg-white px-2.5 py-1 text-xs font-medium text-[#253038] focus:border-[#008446] focus:outline-none"
-                  >
-                    {PERIOD_OPTIONS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
               </div>
 
               <div className="p-5 pb-28 sm:p-7 sm:pb-32">
+                {(centerTab === "overview" || centerTab === "triage") && (
+                  <div className="mb-4 flex items-center justify-end gap-2">
+                    <label htmlFor="period-select" className="text-xs font-medium text-[#59666c]">
+                      Kỳ đối soát:
+                    </label>
+                    <select
+                      id="period-select"
+                      value={periodId}
+                      onChange={(e) => setPeriodId(e.target.value as PeriodId)}
+                      className="rounded border border-[#d6deda] bg-white px-2.5 py-1.5 text-xs font-medium text-[#253038] focus:border-[#008446] focus:outline-none"
+                    >
+                      {PERIOD_OPTIONS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 {error && (
                   <div
                     role="alert"
@@ -689,6 +631,7 @@ export default function HomePage() {
                     overview={overview}
                     nonSales={nonSales}
                     compact={compactMode}
+                    periodLabel={activePeriod.label}
                   />
                 )}
 
@@ -700,6 +643,16 @@ export default function HomePage() {
                     onSelectOrder={handleSelectOrder}
                     compact={compactMode}
                     hideDemoBar={true}
+                  />
+                )}
+
+                {centerTab === "approvals" && (
+                  <ApprovalsPane
+                    proposals={approvals}
+                    onOpen={(p) => {
+                      setOpenedProposal(p);
+                      setApprovalOrder(p.evidence_pack);
+                    }}
                   />
                 )}
 
@@ -718,61 +671,12 @@ export default function HomePage() {
                     merchantId={merchantId}
                     onClose={() => {}}
                     onConsentGranted={() => {
-                      void refreshMerchantData(merchantId, onlyExceptions);
+                      void refreshMerchantData(merchantId, onlyExceptions, activePeriod);
                     }}
                   />
                 )}
 
-                {centerTab === "audit" && (
-                  <section className="rounded-[5px] border border-[#e1e6e3] bg-[#fafbf9] p-6 shadow-[0_8px_28px_-24px_rgba(25,44,36,0.40)]">
-                    <div className="mb-4 flex items-center justify-between">
-                      <h2 className="text-base font-semibold text-[#253038]">
-                        Nhật ký đối soát &amp; Phê duyệt
-                      </h2>
-                      <span className="rounded-full bg-[#eef2f0] px-2.5 py-0.5 text-xs font-medium text-[#59666c] tabular-nums">
-                        {auditLogs.length} bản ghi
-                      </span>
-                    </div>
-                    {auditLogs.length === 0 ? (
-                      <p className="py-8 text-center text-sm text-[#6c787f]">
-                        Chưa có hoạt động phê duyệt nào cho cửa hàng.
-                      </p>
-                    ) : (
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead className="border-b border-[#dce2df] font-medium text-[#6f797e]">
-                            <tr>
-                              <th className="py-2 pr-4">Sự kiện</th>
-                              <th className="py-2 pr-4">Đơn hàng</th>
-                              <th className="py-2 pr-4">Người thực hiện</th>
-                              <th className="py-2">Thời gian</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-[#e9edeb]">
-                            {(compactMode ? auditLogs.slice(0, 8) : auditLogs).map(
-                              (log) => (
-                                <tr key={log.audit_id}>
-                                  <td className="py-2.5 pr-4 font-medium text-[#253038]">
-                                    {log.event_type}
-                                  </td>
-                                  <td className="py-2.5 pr-4 font-mono text-[#59666c]">
-                                    {log.order_id ?? "—"}
-                                  </td>
-                                  <td className="py-2.5 pr-4 text-[#4b5960]">
-                                    {log.actor}
-                                  </td>
-                                  <td className="py-2.5 text-[#6c787f] tabular-nums">
-                                    {log.created_at}
-                                  </td>
-                                </tr>
-                              )
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </section>
-                )}
+                {centerTab === "audit" && <AuditLogPane logs={auditLogs} compact={compactMode} />}
               </div>
             </>
           )}
@@ -807,8 +711,8 @@ export default function HomePage() {
         }}
       />
 
-      {/* Discreet Floating Controls (Note Launcher + Demo BGK Switcher) */}
-      <div className="fixed bottom-4 left-4 z-20 flex items-center gap-2">
+      {/* Demo shop switcher */}
+      <div className="fixed bottom-5 left-4 z-20 flex items-center gap-2">
         {demoPanelOpen ? (
           <div className="w-80 rounded-[6px] border border-[#dce2df] bg-white p-4 shadow-xl">
             <div className="mb-3 flex items-center justify-between border-b border-[#e9edeb] pb-2">
@@ -851,7 +755,7 @@ export default function HomePage() {
 
               <div>
                 <p className="mb-1.5 font-medium text-[#59666c]">
-                  Nhảy nhanh 4 ca chấm thi (§7):
+                  Mở nhanh đơn mẫu:
                 </p>
                 <div className="grid grid-cols-1 gap-1.5">
                   {DEMO_CASE_SHORTCUTS.map((c) => (
@@ -874,7 +778,7 @@ export default function HomePage() {
               </div>
 
               <div className="flex items-center justify-between border-t border-[#e9edeb] pt-2">
-                <span className="text-[#59666c]">Bảo mật (Luật 91/2025):</span>
+                <span className="text-[#59666c]">Bảo mật:</span>
                 <span className="rounded bg-[#e6f4ec] px-2 py-0.5 text-[11px] font-semibold text-[#008446]">
                   Đã che dữ liệu người mua
                 </span>
@@ -882,48 +786,40 @@ export default function HomePage() {
             </div>
           </div>
         ) : (
-          <>
             <button
               type="button"
               onClick={() => setDemoPanelOpen(true)}
-              className="flex items-center gap-2 rounded-full border border-[#004a27] bg-[#004a27]/90 px-3 py-1.5 text-xs font-medium text-white shadow-md hover:bg-[#006837]"
+              aria-label="Đăng nhập shop khác (demo)"
+              className="flex min-h-11 items-center gap-2 rounded-full border border-[#004a27] bg-[#004a27]/90 px-3 py-1.5 text-xs sm:min-h-0 font-medium text-white shadow-md hover:bg-[#006837]"
             >
               <span className="h-2 w-2 rounded-full bg-[#00b74f]" />
-              <span>Đăng nhập shop khác (demo)</span>
+              <span className="sm:hidden">Shop khác</span>
+              <span className="hidden sm:inline">Đăng nhập shop khác (demo)</span>
             </button>
-
-            {!composerOpen && (
-              <button
-                type="button"
-                onClick={() => setComposerOpen(true)}
-                className="flex items-center gap-1.5 rounded-full border border-[#dce2df] bg-white px-3 py-1.5 text-xs font-semibold text-[#006837] shadow-md hover:bg-[#e6f4ec]"
-              >
-                <span>✎</span>
-                <span>Ghi chú / Nháp AI</span>
-              </button>
-            )}
-          </>
         )}
       </div>
 
       {/* Forensic Drawer & L1/L2 Human Approval Modal */}
       <ForensicDrawer
         order={selectedOrder}
+        proposal={liveProposal(selectedOrder?.order_id)}
         language={aiLanguage}
         onClose={() => setSelectedOrder(null)}
         onCreateProposal={(order) => {
+          setOpenedProposal(liveProposal(order.order_id));
           setApprovalOrder(order);
         }}
       />
 
       <ApprovalModal
         order={approvalOrder}
+        existing={openedProposal}
         merchantId={merchantId}
         isOpen={approvalOrder !== null}
         onClose={() => setApprovalOrder(null)}
         onUpdated={() => {
           if (merchantId) {
-            void refreshMerchantData(merchantId, onlyExceptions);
+            void refreshMerchantData(merchantId, onlyExceptions, activePeriod);
           }
         }}
       />

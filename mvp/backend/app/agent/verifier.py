@@ -9,11 +9,17 @@ from typing import Any
 _ID_RE = re.compile(r"\b(?:ORD|PAY|STL|BNK|SHP|CTR|JNL|TKT|RFD)-\d+\b", re.IGNORECASE)
 _NUM_RE = re.compile(r"-?\d{1,3}(?:[.,]\d{3})+|-?\d{4,}")
 _EXECUTION_CLAIM_RE = re.compile(
-    r"\b(?:đã hoàn tiền|đã gửi khiếu nại|đã ghi sổ|đã chuyển tiền|refunded the customer|already refunded|already submitted|posted to ledger|wire sent)\b",
+    r"\b(?:đã hoàn tiền|đã gửi khiếu nại|đã ghi sổ|đã chuyển tiền|đã (?:lên|đặt) lịch|(?<!không )tự động kiểm tra lại|refunded the customer|already refunded|already submitted|posted to ledger|wire sent)\b",
     re.IGNORECASE,
 )
+_NOT_DONE_RE = re.compile(r"(?:chưa|không (?:có|thấy|ghi nhận))\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
 _PII_TOKEN_RE = re.compile(r"\[MASKED_(?:BUYER|PHONE|ADDRESS|EMAIL|ACCOUNT|NAME|PII)\]")
 _VN_PHONE_RE = re.compile(r"(?<!\w)(?:\+84|0)[35789]\d{8}(?!\w)")
+
+
+def _claims_execution(text: str) -> bool:
+    """True for "đã hoàn tiền", but not for "chưa ghi nhận đã hoàn tiền"."""
+    return any(not _NOT_DONE_RE.search(text[: m.start()]) for m in _EXECUTION_CLAIM_RE.finditer(text))
 
 
 def _normalize_int_token(raw: str) -> int | None:
@@ -67,7 +73,7 @@ def _collect_ids_from_obj(obj: Any, out: set[str]) -> None:
             _collect_ids_from_obj(item, out)
 
 
-def _extract_claimed_numbers(text: str) -> set[int]:
+def extract_claimed_numbers(text: str) -> set[int]:
     nums: set[int] = set()
     # Skip ISO dates like 2026-12-02 or 2026
     scrubbed = re.sub(r"\b20\d{2}-\d{2}-\d{2}\b", " ", text)
@@ -95,9 +101,13 @@ def verify_agent_result(
     if engine_finding.get("order_id"):
         allowed_ids.add(str(engine_finding["order_id"]).upper())
 
-    explanation = str(agent_result.get("explanation_vi") or "")
+    # The action text goes into the approval proposal, so it is held to the same rules.
+    actions = [a for a in agent_result.get("proposed_actions") or [] if isinstance(a, dict)]
+    explanation = "\n".join(
+        [str(agent_result.get("explanation_vi") or ""), *(str(a.get("text") or "") for a in actions)]
+    )
     serialized_for_nums = explanation + " " + json.dumps(agent_result.get("exposure_vnd", 0))
-    claimed_nums = _extract_claimed_numbers(serialized_for_nums)
+    claimed_nums = extract_claimed_numbers(serialized_for_nums)
     bad_nums = sorted(n for n in claimed_nums if n not in allowed_nums)
     v1_ok = len(bad_nums) == 0
 
@@ -116,7 +126,7 @@ def verify_agent_result(
     engine_exp = int(engine_finding.get("open_exposure_vnd") or 0)
     v4_ok = agent_exp == engine_exp
 
-    v5_ok = not bool(_EXECUTION_CLAIM_RE.search(explanation))
+    v5_ok = not _claims_execution(explanation)
 
     pii_hit = bool(_PII_TOKEN_RE.search(explanation) or _VN_PHONE_RE.search(explanation))
     if not pii_hit and raw_pii_values:
@@ -162,7 +172,7 @@ def verify_text_output(
     _collect_numbers_from_obj(context_obj, allowed_nums)
     _collect_ids_from_obj(context_obj, allowed_ids)
 
-    bad_nums = sorted(n for n in _extract_claimed_numbers(text) if n not in allowed_nums)
+    bad_nums = sorted(n for n in extract_claimed_numbers(text) if n not in allowed_nums)
     v1_ok = len(bad_nums) == 0
 
     claimed_ids: set[str] = set()
@@ -170,7 +180,7 @@ def verify_text_output(
     bad_ids = sorted(cid for cid in claimed_ids if cid not in allowed_ids)
     v2_ok = len(bad_ids) == 0
 
-    v5_ok = not bool(_EXECUTION_CLAIM_RE.search(text))
+    v5_ok = not _claims_execution(text)
     pii_hit = bool(_VN_PHONE_RE.search(text))
     if not pii_hit and raw_pii_values:
         low_t = text.lower()
@@ -182,10 +192,10 @@ def verify_text_output(
     v6_ok = not pii_hit
 
     checks = [
-        {"rule": "V1", "code": "UNSUPPORTED_NUMBER", "passed": v1_ok},
-        {"rule": "V2", "code": "UNKNOWN_EVIDENCE", "passed": v2_ok},
-        {"rule": "V5", "code": "EXECUTION_CLAIM", "passed": v5_ok},
-        {"rule": "V6", "code": "PII_LEAK", "passed": v6_ok},
+        {"rule": "V1", "code": "UNSUPPORTED_NUMBER", "passed": v1_ok, "detail": f"Unsupported: {bad_nums}"},
+        {"rule": "V2", "code": "UNKNOWN_EVIDENCE", "passed": v2_ok, "detail": f"Unknown IDs: {bad_ids}"},
+        {"rule": "V5", "code": "EXECUTION_CLAIM", "passed": v5_ok, "detail": "Claimed direct execution"},
+        {"rule": "V6", "code": "PII_LEAK", "passed": v6_ok, "detail": "Buyer PII leaked"},
     ]
     failed = [c["code"] for c in checks if not c["passed"]]
     return {"passed": len(failed) == 0, "checks": checks, "failed_rules": failed}

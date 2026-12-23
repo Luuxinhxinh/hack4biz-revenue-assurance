@@ -87,6 +87,10 @@ def build_matched_evidence(tables: dict[str, list[dict[str, Any]]]) -> dict[str,
             p_copy["is_mapping_conflict"] = False
             payments_for_order.setdefault(resolved_oid, []).append(p_copy)
 
+    # "The first capture" means first in time, whatever order the rows arrive in.
+    for plist in payments_for_order.values():
+        plist.sort(key=lambda p: (p.get("completed_at") or p["initiated_at"], p["payment_id"]))
+
     # Map provider_txn_id -> resolved_order_id
     txn_to_order: dict[str, str] = {}
     for oid, plist in payments_for_order.items():
@@ -177,6 +181,11 @@ def build_matched_evidence(tables: dict[str, list[dict[str, Any]]]) -> dict[str,
                 }
                 for score, b in cands
             ]
+
+    # An offset has no order and no date of its own: it belongs to the day the payout was settled.
+    for adjustments in period_adjustments.values():
+        for adj in adjustments:
+            adj["settlement_date"] = settlements_by_id.get(adj["settlement_id"], {}).get("settlement_date", "")
 
     # Step 5b: Cash drawer shortage attribution (R14 — no max-order/order_id tie-break)
     # Assign to an order ONLY when there is exactly 1 CASH order on (merchant_id, business_date).

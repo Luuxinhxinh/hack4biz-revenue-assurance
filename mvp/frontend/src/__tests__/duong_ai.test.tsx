@@ -107,6 +107,8 @@ const mockChannelsResponse: MerchantChannelsResponse = {
       provider_code: "JNT",
       method_code: "COD",
       action: "CHANGE_PROVIDER",
+      needs_more_data: false,
+      next_step: null,
       match_rate_pct: 83.3,
       effective_fee_pct: 7.39,
       open_exposure_vnd: 418460,
@@ -171,7 +173,7 @@ describe("Dev B (Dương) Frontend Components", () => {
     await waitFor(() => {
       expect(screen.getAllByText(/Organic Góc Bếp/).length).toBeGreaterThan(0);
     });
-    expect(screen.getByText("CHANGE_PROVIDER")).toBeInTheDocument();
+    expect(screen.getAllByText("Đổi đối tác")[0]).toBeInTheDocument();
     expect(screen.getByText("VPBank MerchantQR")).toBeInTheDocument();
     expect(
       screen.getAllByText(/GIẢ ĐỊNH MINH HỌA — KHÔNG PHẢI BIỂU PHÍ VPBANK/).length
@@ -248,7 +250,7 @@ describe("Dev B (Dương) Frontend Components", () => {
     await waitFor(() => {
       expect(screen.getByText(/Đơn ORD-00047 quá hạn J&T/)).toBeInTheDocument();
     });
-    expect(screen.getByText("PROPOSAL_ONLY")).toBeInTheDocument();
+    expect(screen.getByText("Chỉ đề xuất")).toBeInTheDocument();
     expect(screen.getByText("SHP-000003")).toBeInTheDocument();
 
     fireEvent.click(
@@ -256,7 +258,7 @@ describe("Dev B (Dương) Frontend Components", () => {
     );
     await waitFor(() => {
       expect(
-        screen.getByText(/Claim JNT 418,460 VND for \[MASKED_BUYER\]/)
+        screen.getByText(/Claim JNT 418\.460 ₫ for \[khách hàng\]/)
       ).toBeInTheDocument();
     });
 
@@ -276,7 +278,7 @@ describe("Dev B (Dương) Frontend Components", () => {
         privacyMode={true}
       />
     );
-    expect(screen.getByText(/No Action, Wait:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Chưa cần xử lý:/)).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Soạn nháp khiếu nại/i })
     ).toBeDisabled();
@@ -310,7 +312,7 @@ describe("Dev B (Dương) Frontend Components", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Guardrail Refusal · PROPOSAL_ONLY_POLICY/)
+        screen.getByText(/Từ chối: cần người duyệt/)
       ).toBeInTheDocument();
     });
     expect(

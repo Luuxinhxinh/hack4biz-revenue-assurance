@@ -1,75 +1,48 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { MerchantOverview, NonSalesResponse } from "@/lib/types";
+import type {
+  MerchantOverview,
+  NonSalesBankLine,
+  NonSalesResponse,
+} from "@/lib/types";
+import { formatDateVi, formatVnd, num } from "@/lib/vi";
+import MoneyAtStake from "./MoneyAtStake";
 
-const vndFormatter = new Intl.NumberFormat("vi-VN");
 const pctFormatter = new Intl.NumberFormat("vi-VN", {
   minimumFractionDigits: 1,
   maximumFractionDigits: 2,
 });
 
-function formatVnd(value: number): string {
-  return `${vndFormatter.format(Math.round(value))} ₫`;
-}
+const NON_SALES_LABELS: Record<string, string> = {
+  OWNER_TOPUP: "Chủ shop nộp tiền, không phải doanh thu",
+  INTEREST: "Lãi tiền gửi ngân hàng",
+  BANK_FEE: "Phí dịch vụ ngân hàng",
+};
 
-function isOwnerTopup(line: {
-  category?: unknown;
-  description?: unknown;
-}): boolean {
-  const hay = `${String(line.category ?? "")} ${String(line.description ?? "")}`.toUpperCase();
-  return hay.includes("OWNER_TOPUP");
-}
-
-function detectNonSalesLabel(line: {
-  category?: unknown;
-  description?: unknown;
-}): { code: string; label: string; isAml: boolean } {
-  const hay = `${String(line.category ?? "")} ${String(line.description ?? "")}`.toUpperCase();
-  if (hay.includes("OWNER_TOPUP")) {
-    return {
-      code: "OWNER_TOPUP",
-      label: "Cảnh báo AML · Chủ hộ nộp tiền",
-      isAml: true,
-    };
-  }
-  if (hay.includes("INTEREST")) {
-    return {
-      code: "INTEREST",
-      label: "Lãi tiền gửi ngân hàng",
-      isAml: false,
-    };
-  }
-  if (hay.includes("BANK_FEE")) {
-    return {
-      code: "BANK_FEE",
-      label: "Phí dịch vụ ngân hàng",
-      isAml: false,
-    };
-  }
-  return {
-    code: "NON_SALES",
-    label: "Giao dịch ngoài doanh thu",
-    isAml: false,
-  };
+function needsSourceCheck(line: NonSalesBankLine): boolean {
+  return line.aml_signal === true || line.bank_category === "OWNER_TOPUP";
 }
 
 export interface OverviewDashboardProps {
   overview: MerchantOverview;
   nonSales: NonSalesResponse | null;
   compact?: boolean;
+  periodLabel?: string;
 }
 
 export default function OverviewDashboard({
   overview,
   nonSales,
   compact = false,
+  periodLabel = "Toàn kỳ",
 }: OverviewDashboardProps) {
   const { summary } = overview;
   const ageing = summary.ageing_vnd;
   const bankLines = nonSales?.non_sales_bank_lines ?? [];
   const adjustments = nonSales?.period_adjustments ?? [];
-  const hasAmlLine = bankLines.some((l) => isOwnerTopup(l));
+  const tillShortages = nonSales?.unassigned_cash_shortages ?? [];
+  const hasAmlLine = bankLines.some(needsSourceCheck);
 
   const [showAllKpis, setShowAllKpis] = useState(!compact);
   const [showNonSalesRows, setShowNonSalesRows] = useState(!compact || hasAmlLine);
@@ -87,38 +60,27 @@ export default function OverviewDashboard({
       accent: "text-[#008446]",
     },
     {
-      label: "Tổng doanh thu",
+      label: "Tổng giá trị đơn",
       value: formatVnd(summary.total_gmv_vnd),
-      sub: `${summary.exception_orders} đơn cần kiểm tra`,
+      sub: "Gồm cả đơn hủy, chưa tính phí ship và giảm giá",
       accent: "text-slate-900",
     },
     {
-      label: "Đã về tài khoản",
-      value: formatVnd(summary.total_settled_vnd),
-      sub: `Phí & khấu trừ: ${formatVnd(summary.total_deductions_vnd)}`,
-      accent: "text-[#006837]",
+      label: "Đáng lẽ nhận",
+      value: formatVnd(summary.entitled_vnd),
+      sub: `Sau phí và khấu trừ ${formatVnd(summary.total_deductions_vnd)}`,
+      accent: "text-slate-900",
     },
     {
-      label: "Chênh lệch đang mở",
-      value: formatVnd(summary.net_open_exposure_vnd),
-      sub: `Phải thu: ${formatVnd(summary.positive_exposure_at_risk_vnd)} · Dư tiền khách: ${formatVnd(summary.excess_customer_money_vnd)}`,
-      accent:
-        summary.net_open_exposure_vnd !== 0
-          ? "text-amber-700"
-          : "text-[#008446]",
+      label: "Đã nhận",
+      value: formatVnd(summary.total_settled_vnd),
+      sub: "Gồm tiền mặt và tiền vào tài khoản",
+      accent: "text-[#006837]",
     },
   ];
 
   const sixGridKpis = [
-    primaryKpis[0],
-    primaryKpis[1],
-    {
-      label: "Thực nhận theo hợp đồng",
-      value: formatVnd(summary.total_contractual_net_vnd),
-      sub: `Khách trả: ${formatVnd(summary.total_customer_payable_vnd)}`,
-      accent: "text-slate-900",
-    },
-    primaryKpis[2],
+    ...primaryKpis,
     {
       label: "Tỷ lệ phí thực tế",
       value: `${pctFormatter.format(summary.effective_fee_pct)}%`,
@@ -132,8 +94,6 @@ export default function OverviewDashboard({
       accent: "text-slate-900",
     },
   ];
-
-  const exposureBanner = primaryKpis[3];
 
   const ageingBuckets = [
     {
@@ -168,7 +128,7 @@ export default function OverviewDashboard({
               Tổng quan dòng tiền
             </h2>
             <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-              Toàn kỳ: 01/09/2026 – 02/12/2026
+              {periodLabel}
             </span>
           </div>
           {compact && (
@@ -177,13 +137,13 @@ export default function OverviewDashboard({
               onClick={() => setShowAllKpis((v) => !v)}
               className="text-xs font-medium text-[#008446] hover:underline"
             >
-              {showAllKpis ? "Thu gọn" : "Xem đủ 7 chỉ số"}
+              {showAllKpis ? "Thu gọn" : "Xem đủ 6 chỉ số"}
             </button>
           )}
         </div>
 
         {!showAllKpis ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             {primaryKpis.map((card) => (
               <div
                 key={card.label}
@@ -193,7 +153,7 @@ export default function OverviewDashboard({
                   {card.label}
                 </p>
                 <p
-                  className={`mt-1.5 text-2xl font-bold tabular-nums ${card.accent}`}
+                  className={`mt-1.5 text-lg font-bold tabular-nums sm:text-2xl ${card.accent}`}
                 >
                   {card.value}
                 </p>
@@ -219,27 +179,16 @@ export default function OverviewDashboard({
                 <p className="mt-1 text-xs text-slate-500">{card.sub}</p>
               </div>
             ))}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:col-span-2 lg:col-span-3">
-              <div>
-                <p className="text-xs font-medium text-slate-600">
-                  {exposureBanner.label}
-                </p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {exposureBanner.sub}
-                </p>
-              </div>
-              <p
-                className={`text-xl font-bold tabular-nums ${exposureBanner.accent}`}
-              >
-                {exposureBanner.value}
-              </p>
-            </div>
           </div>
         )}
       </section>
 
-      {/* R13: Neutral IN_TRANSIT vs At-Risk separation cards */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <p className="text-xs text-slate-500">
+        Đáng lẽ nhận = đã nhận + đang về + chưa nhận đủ − tiền của khách cần hoàn.
+      </p>
+
+      {/* Three separate amounts: never net the shop's money against customers' money */}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div
           data-testid="in-transit-card"
           className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"
@@ -253,19 +202,24 @@ export default function OverviewDashboard({
             </span>
           </div>
           <p className="mt-1.5 text-xl font-bold text-slate-900 tabular-nums">
-            {summary.in_transit_orders ?? 0} đơn ·{" "}
             {formatVnd(summary.in_transit_vnd ?? 0)}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Không cần làm gì; hệ thống tự kiểm tra lại
-            {summary.next_recheck_date ? ` ngày ${summary.next_recheck_date}` : " sau hạn ân hạn"}.
+            {summary.in_transit_orders ?? 0} đơn. Chưa cần làm gì, xem lại
+            {summary.next_recheck_date
+              ? ` ngày ${formatDateVi(summary.next_recheck_date)}`
+              : " khi hết hạn chờ"}
+            .
           </p>
         </div>
 
-        <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+        <div
+          data-testid="at-risk-card"
+          className="rounded-xl border border-amber-200 bg-amber-50/50 p-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-amber-900">
-              Tiền đang gặp rủi ro
+              Tiền shop chưa nhận đủ
             </p>
             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
               Cần xử lý
@@ -275,10 +229,31 @@ export default function OverviewDashboard({
             {formatVnd(summary.positive_exposure_at_risk_vnd)}
           </p>
           <p className="mt-1 text-xs text-amber-900/75">
-            Đang giữ thừa tiền khách (P0):{" "}
-            <strong className="tabular-nums">
-              {formatVnd(summary.excess_customer_money_vnd)}
-            </strong>
+            Đã quá hạn, bị trừ sai hoặc chưa gắn được vào đơn.
+          </p>
+        </div>
+
+        <div
+          data-testid="customer-money-card"
+          className="rounded-xl border border-red-200 bg-red-50/50 p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-red-900">
+              Tiền của khách cần hoàn
+            </p>
+            {summary.excess_customer_money_vnd > 0 && (
+              <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-800">
+                Ưu tiên số 1
+              </span>
+            )}
+          </div>
+          <p className="mt-1.5 text-xl font-bold text-red-800 tabular-nums">
+            {formatVnd(summary.excess_customer_money_vnd)}
+          </p>
+          <p className="mt-1 text-xs text-red-900/75">
+            {summary.excess_customer_money_vnd > 0
+              ? "Shop đang giữ thừa của khách: trừ tiền hai lần, đơn hủy chưa hoàn."
+              : "Shop không giữ thừa tiền của khách."}
           </p>
         </div>
       </section>
@@ -297,9 +272,10 @@ export default function OverviewDashboard({
                   <th className="py-2 pr-3 text-right">Đơn</th>
                   <th className="py-2 pr-3 text-right">Khớp</th>
                   <th className="py-2 pr-3 text-right">Phí %</th>
-                  <th className="py-2 pr-3 text-right">Tốc độ (T+n)</th>
+                  <th className="py-2 pr-3 text-right">Tiền về sau</th>
+                  <th className="py-2 pr-3 text-right">Tiền đang lệch</th>
                   <th className="py-2 pr-3 text-right">Đang về</th>
-                  <th className="py-2 text-right">Tuổi nợ &gt;30 ngày</th>
+                  <th className="py-2 text-right">Tồn đọng &gt;30 ngày</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -310,20 +286,28 @@ export default function OverviewDashboard({
                     </td>
                     <td className="py-2 pr-3 text-right tabular-nums text-slate-700">
                       {ch.orders}
+                      {ch.exceptions > 0 && (
+                        <span className="ml-1 whitespace-nowrap text-red-700">({ch.exceptions} lỗi)</span>
+                      )}
                     </td>
                     <td className="py-2 pr-3 text-right tabular-nums text-[#006837]">
-                      {ch.match_rate_pct}%
+                      {num(ch.match_rate_pct)}%
                     </td>
                     <td className="py-2 pr-3 text-right tabular-nums text-slate-700">
-                      {ch.effective_fee_pct}%
+                      {num(ch.effective_fee_pct)}%
                     </td>
                     <td className="py-2 pr-3 text-right tabular-nums text-slate-700">
-                      {ch.avg_settlement_speed_bd ?? 0} ngày LV
+                      {ch.avg_settlement_speed_bd
+                        ? `${num(ch.avg_settlement_speed_bd)} ngày làm việc`
+                        : "Chưa có"}
                     </td>
-                    <td className="py-2 pr-3 text-right tabular-nums text-slate-600">
+                    <td className="py-2 pr-3 text-right tabular-nums">
+                      <MoneyAtStake shopVnd={ch.at_risk_vnd} customerVnd={ch.customer_money_vnd} />
+                    </td>
+                    <td className="whitespace-nowrap py-2 pr-3 text-right tabular-nums text-slate-600">
                       {ch.in_transit_vnd ? formatVnd(ch.in_transit_vnd) : "—"}
                     </td>
-                    <td className="py-2 text-right tabular-nums font-medium text-red-700">
+                    <td className="whitespace-nowrap py-2 text-right tabular-nums font-medium text-red-700">
                       {ch.ageing_vnd?.over_30d
                         ? formatVnd(ch.ageing_vnd.over_30d)
                         : "—"}
@@ -343,7 +327,7 @@ export default function OverviewDashboard({
             Thời gian tồn đọng khoản lệch
           </h3>
           <span className="text-xs text-slate-500 tabular-nums">
-            Tính đến 02/12/2026 · Tổng:{" "}
+            Tính đến 02/12/2026 · Gồm cả tiền của khách:{" "}
             {formatVnd(ageing["0_7d"] + ageing["8_30d"] + ageing.over_30d)}
           </span>
         </div>
@@ -386,6 +370,30 @@ export default function OverviewDashboard({
         </div>
       </section>
 
+      {tillShortages.length > 0 && (
+        <section
+          data-testid="unassigned-cash"
+          className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-xs text-amber-950"
+        >
+          <h3 className="text-sm font-semibold">Thiếu tiền mặt chưa rõ thuộc đơn nào</h3>
+          <ul className="mt-2 space-y-1.5">
+            {tillShortages.map((t) => (
+              <li key={t.business_date}>
+                <strong>
+                  Quỹ ngày {formatDateVi(t.business_date)} thiếu{" "}
+                  {formatVnd(Math.abs(t.variance_vnd))}
+                </strong>{" "}
+                (sổ ghi {formatVnd(t.expected_cash_vnd)}, đếm được{" "}
+                {formatVnd(t.counted_cash_vnd)}).{" "}
+                {t.candidate_order_ids.length > 0
+                  ? `Ngày này có ${t.candidate_order_ids.length} đơn tiền mặt (${t.candidate_order_ids.join(", ")}), cần kiểm tra lại ca thu ngân.`
+                  : "Ngày này không có đơn tiền mặt nào, cần kiểm tra lại ca thu ngân."}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Non-Sales Cashflow (quiet card by default unless AML flagged) */}
       <section
         data-testid="non-sales-section"
@@ -406,6 +414,11 @@ export default function OverviewDashboard({
             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700 tabular-nums">
               Phí NH: {formatVnd(summary.non_sales_bank_fee_vnd)}
             </span>
+            {summary.period_adjustments_vnd !== 0 && (
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700 tabular-nums">
+                Đối tác cấn trừ ngoài đơn: {formatVnd(summary.period_adjustments_vnd)}
+              </span>
+            )}
           </div>
 
           {totalNonSalesCount > 0 && (
@@ -424,8 +437,8 @@ export default function OverviewDashboard({
         {showNonSalesRows && totalNonSalesCount > 0 && (
           <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
             {bankLines.map((line, idx) => {
-              const meta = detectNonSalesLabel(line);
-              const aml = isOwnerTopup(line) || meta.isAml;
+              const code = line.bank_category ?? "";
+              const aml = needsSourceCheck(line);
               return (
                 <div
                   key={line.statement_line_id ?? `ns-${idx}`}
@@ -436,9 +449,9 @@ export default function OverviewDashboard({
                   }`}
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    {!compact && (
-                      <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                        {meta.code}
+                    {aml && (
+                      <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-800">
+                        Cần kiểm tra nguồn tiền (phòng chống rửa tiền)
                       </span>
                     )}
                     <span
@@ -446,11 +459,11 @@ export default function OverviewDashboard({
                         aml ? "text-red-800" : "text-slate-800"
                       }`}
                     >
-                      {meta.label}
+                      {NON_SALES_LABELS[code] ?? "Giao dịch ngoài doanh thu"}
                     </span>
                     <span className="text-slate-500">
                       {line.description ?? ""}
-                      {line.value_date ? ` · ${line.value_date}` : ""}
+                      {line.value_date ? ` · ${formatDateVi(line.value_date)}` : ""}
                     </span>
                   </div>
                   <span
@@ -470,13 +483,13 @@ export default function OverviewDashboard({
                 className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/60 px-3.5 py-2 text-xs"
               >
                 <div>
-                  {!compact && (
-                    <span className="mr-2 rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                      adjustment
-                    </span>
-                  )}
-                  <span className="text-slate-700">
-                    {adj.description ?? "Điều chỉnh kỳ đối soát trước"}
+                  <span className="font-medium text-slate-800">
+                    {adj.provider_code ?? "Đối tác"} cấn trừ ngoài đơn
+                  </span>{" "}
+                  <span className="text-slate-500">
+                    {[adj.description, adj.settlement_id, adj.settlement_date && formatDateVi(adj.settlement_date)]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 </div>
                 <span className="font-semibold tabular-nums text-slate-800">

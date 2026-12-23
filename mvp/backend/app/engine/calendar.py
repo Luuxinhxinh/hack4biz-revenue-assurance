@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from typing import Any
 
 CUTOFF_DATE = date(2026, 12, 2)
 SANDBOX_HOLIDAYS = {date(2026, 9, 2)}
@@ -50,15 +51,35 @@ def count_business_days_between(start_exclusive: date, end_inclusive: date) -> i
     return cnt
 
 
-def compute_expected_payout_date(timestamp_iso: str, cutoff_hour: int, sla_business_days: int) -> date:
-    """Compute Appendix A expected payout date from transaction/order timestamp."""
+def explain_payout_date(timestamp_iso: str, cutoff_hour: int, sla_business_days: int) -> dict[str, Any]:
+    """Appendix A payout date plus every step that led to it, so a person can check it."""
     dt = datetime.fromisoformat(timestamp_iso)
     d = dt.date()
-    if not is_business_day(d) or dt.hour >= cutoff_hour:
-        base = next_business_day(d)
+    if d in SANDBOX_HOLIDAYS:
+        shift_reason = "HOLIDAY"
+    elif d.weekday() >= 5:
+        shift_reason = "WEEKEND"
+    elif dt.hour >= cutoff_hour:
+        shift_reason = "AFTER_CUTOFF"
     else:
-        base = d
-    return add_business_days(base, sla_business_days)
+        shift_reason = None
+    base = next_business_day(d) if shift_reason else d
+    payout = add_business_days(base, sla_business_days)
+    return {
+        "start_at": timestamp_iso,
+        "cutoff_hour": cutoff_hour,
+        "shift_reason": shift_reason,
+        "base_date": base.isoformat(),
+        "sla_business_days": sla_business_days,
+        "payout_date": payout.isoformat(),
+        "grace_business_days": 1,
+        "grace_deadline_date": grace_deadline(payout, 1).isoformat(),
+    }
+
+
+def compute_expected_payout_date(timestamp_iso: str, cutoff_hour: int, sla_business_days: int) -> date:
+    """Compute Appendix A expected payout date from transaction/order timestamp."""
+    return date.fromisoformat(explain_payout_date(timestamp_iso, cutoff_hour, sla_business_days)["payout_date"])
 
 
 def grace_deadline(expected_date: date, grace_business_days: int = 1) -> date:

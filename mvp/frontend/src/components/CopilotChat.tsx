@@ -5,6 +5,11 @@ import { chatWithCopilot } from "@/lib/api";
 import type { AiLanguage, CopilotChatResponse } from "@/lib/types";
 import FormattedAiText from "./FormattedAiText";
 
+const REFUSAL_VI: Record<string, string> = {
+  PROPOSAL_ONLY_POLICY: "Từ chối: cần người duyệt, trợ lý không tự thực hiện",
+  CROSS_TENANT_ACCESS: "Từ chối: không xem được dữ liệu của shop khác",
+};
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -71,7 +76,7 @@ export default function CopilotChat({
           "Execute refund for ORD-01801 now",
         ]
       : [
-          "Tháng này tôi thực nhận bao nhiêu từ mỗi sàn?",
+          "Kỳ này tôi thực nhận bao nhiêu từ mỗi sàn?",
           "Đơn nào đang giữ tiền của khách hàng?",
           "Gom nhóm lỗi & lập kế hoạch xử lý",
           "Hoàn tiền cho khách đơn ORD-01801 đi",
@@ -189,8 +194,8 @@ export default function CopilotChat({
                 }`}
               >
                 {m.role === "assistant" && m.meta?.refused && (
-                  <div className="mb-1 text-[10px] font-bold uppercase text-red-700">
-                    Guardrail Refusal · {m.meta.refusal_reason}
+                  <div className="mb-1 text-[11px] font-bold text-red-700">
+                    {REFUSAL_VI[m.meta.refusal_reason ?? ""] ?? "Từ chối yêu cầu này"}
                   </div>
                 )}
 

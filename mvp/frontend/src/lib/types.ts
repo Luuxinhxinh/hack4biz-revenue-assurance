@@ -35,6 +35,8 @@ export interface OverviewSummary {
   total_gmv_vnd: number;
   total_customer_payable_vnd: number;
   total_contractual_net_vnd: number;
+  /** Received + on its way + not fully received - customers' money still held. */
+  entitled_vnd: number;
   total_settled_vnd: number;
   total_deductions_vnd: number;
   effective_fee_pct: number;
@@ -61,6 +63,8 @@ export interface ChannelBreakdown {
   match_rate_pct: number;
   effective_fee_pct: number;
   received_vnd?: number;
+  at_risk_vnd?: number;
+  customer_money_vnd?: number;
   in_transit_vnd?: number;
   avg_settlement_speed_bd?: number;
   ageing_vnd?: AgeingBuckets;
@@ -127,6 +131,44 @@ export interface SupportTicket {
 export type PriorityTier = "P0" | "P1" | "P2" | "P3" | "NONE";
 export type ApprovalTier = "NONE" | "L1_SINGLE" | "L2_MAKER_CHECKER";
 
+/** One source record behind an order. Never holds buyer details. */
+export interface SourceRecord {
+  kind:
+    | "ORDER"
+    | "CONTRACT"
+    | "PAYMENT"
+    | "MISLINKED_PAYMENT"
+    | "SHIPMENT"
+    | "REFUND"
+    | "PAYOUT"
+    | "BANK_LINE"
+    | "CASH_COUNT"
+    | "JOURNAL"
+    | "TICKET";
+  record_id: string;
+  amount_vnd: number | null;
+  status: string | null;
+  dates: Record<string, string | null>;
+  provider_code?: string;
+  fee_vnd?: number;
+  fee_bps?: number;
+  commission_bps?: number;
+  withholding_bps?: number;
+  fixed_fee_vnd?: number;
+  sla_business_days?: number;
+  cutoff_hour?: number;
+  covers_many_orders?: boolean;
+  expected_vnd?: number;
+  counted_vnd?: number;
+  lines?: {
+    line_type?: string;
+    amount_vnd?: number;
+    account_code?: string;
+    debit_vnd?: number;
+    credit_vnd?: number;
+  }[];
+}
+
 export interface OrderFinding {
   order_id: string;
   merchant_id: string;
@@ -162,6 +204,9 @@ export interface OrderFinding {
   ar_subledger: ArSubledger;
   tickets: SupportTicket[];
   audit_ids: AuditIds;
+  /** Only in the detail of one order. */
+  payout_text?: string;
+  source_records?: SourceRecord[];
 }
 
 export interface OrderListResponse {
@@ -172,6 +217,8 @@ export interface OrderListResponse {
 
 export interface NonSalesBankLine {
   statement_line_id?: string;
+  bank_category?: string;
+  aml_signal?: boolean;
   amount_vnd: number;
   description?: string;
   value_date?: string;
@@ -180,14 +227,40 @@ export interface NonSalesBankLine {
 
 export interface PeriodAdjustment {
   amount_vnd: number;
+  provider_code?: string;
+  settlement_id?: string;
+  settlement_date?: string;
   description?: string;
   [key: string]: unknown;
+}
+
+/** A till shortage on a day with several cash orders, so no single order can be blamed. */
+export interface UnassignedCashShortage {
+  business_date: string;
+  expected_cash_vnd: number;
+  counted_cash_vnd: number;
+  variance_vnd: number;
+  candidate_order_ids: string[];
 }
 
 export interface NonSalesResponse {
   merchant_id: string;
   non_sales_bank_lines: NonSalesBankLine[];
   period_adjustments: PeriodAdjustment[];
+  unassigned_cash_shortages?: UnassignedCashShortage[];
+}
+
+/** Newest AI investigation of an order, already judged by the backend verifier. */
+export interface AgentReview {
+  investigation_id: string;
+  investigated_at: string;
+  outcome: "AGREED" | "NEEDS_REVIEW";
+  model: string | null;
+  root_cause_code: string | null;
+  exposure_vnd: number | null;
+  failed_rules: string[];
+  action_text: string;
+  evidence: string[];
 }
 
 export interface ApprovalProposal {
@@ -202,6 +275,7 @@ export interface ApprovalProposal {
   accountable_owner: string;
   summary: string;
   evidence_pack: OrderFinding;
+  agent_review?: AgentReview | null;
   status: string;
   maker_name: string | null;
   maker_note: string | null;
@@ -209,6 +283,10 @@ export interface ApprovalProposal {
   checker_name: string | null;
   checker_note: string | null;
   checker_at: string | null;
+  requested_by?: string | null;
+  rejected_by?: string | null;
+  reject_reason?: string | null;
+  rejected_at?: string | null;
   created_at: string;
   execution_mode: "PROPOSAL_ONLY";
 }
@@ -222,11 +300,6 @@ export interface ApprovalListResponse {
 export interface CreateApprovalPayload {
   order_id: string;
   requested_by?: string;
-  note?: string;
-}
-
-export interface ApproveProposalPayload {
-  approver_name: string;
   note?: string;
 }
 
@@ -249,12 +322,21 @@ export interface ConsentRecord {
 export interface VerifiedRevenueMetrics {
   total_orders: number;
   match_rate_pct: number;
+  gross_gmv_vnd: number;
+  verified_orders: number;
+  excluded_from_verified_vnd: {
+    cancelled_or_returned: number;
+    money_not_received: number;
+    needs_confirmation: number;
+  };
   verified_gmv_vnd: number;
   verified_contractual_net_vnd: number;
   verified_settled_vnd: number;
   effective_fee_pct: number;
   avg_settlement_speed_bd: number;
   open_exposure_vnd: number;
+  at_risk_vnd?: number;
+  customer_money_held_vnd?: number;
   non_sales_credits_excluded_vnd: number;
 }
 
@@ -288,7 +370,7 @@ export interface AuditListResponse {
 // ---------------------------------------------------------------------------
 
 export type AiLanguage = "vi" | "en";
-export type ChannelAction = "KEEP" | "CHANGE_PROVIDER" | "ADD" | "DROP" | "MONITOR";
+export type ChannelAction = "KEEP" | "CHANGE_PROVIDER" | "ADD" | "DROP";
 
 export interface ChannelHeadline {
   primary_action: string;
@@ -296,7 +378,11 @@ export interface ChannelHeadline {
 }
 
 export interface RankedChannelOption {
-  rank: number;
+  /** Restarts in every group; null when the option cannot be judged yet. */
+  rank: number | null;
+  group: "COUNTER" | "ONLINE" | "MARKETPLACE";
+  not_ranked_reason: string | null;
+  speed_sample_orders: number;
   channel_code: string;
   provider_code: string;
   method_code: string;
@@ -327,6 +413,7 @@ export interface ChannelMetric {
   match_rate_pct: number;
   effective_fee_pct: number;
   avg_settlement_speed_bd: number;
+  speed_sample_orders?: number;
 }
 
 export interface ChannelRecommendation {
@@ -334,6 +421,8 @@ export interface ChannelRecommendation {
   provider_code: string;
   method_code: string;
   action: ChannelAction;
+  needs_more_data: boolean;
+  next_step: string | null;
   match_rate_pct: number;
   effective_fee_pct: number;
   open_exposure_vnd: number;
@@ -425,6 +514,8 @@ export interface OrderInvestigateResponse {
   owner_role: string | null;
   mode: "live" | "scripted";
   model: string;
+  /** Why the scripted path ran instead of Gemini; null on a live run. */
+  fallback_reason?: string | null;
   approval_tier?: ApprovalTier;
   requires_dual_approval?: boolean;
   verifier: {

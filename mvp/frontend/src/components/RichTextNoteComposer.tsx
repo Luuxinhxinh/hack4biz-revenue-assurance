@@ -76,7 +76,7 @@ export default function RichTextNoteComposer({
         editorRef.current.innerText = res.draft_text;
         setHasContent(true);
       }
-      setStatusMsg("Đã chèn nháp khiếu nại (đã che PII)");
+      setStatusMsg("Đã chèn bản nháp (đã ẩn thông tin khách)");
     } catch (err: unknown) {
       setStatusMsg(
         err instanceof Error ? err.message : "Không thể soạn nháp cho đơn này"
@@ -111,7 +111,7 @@ export default function RichTextNoteComposer({
       editorRef.current.innerHTML = "";
     }
     setHasContent(false);
-    setStatusMsg("Đã lưu ghi chú vào nhật ký cửa hàng");
+    setStatusMsg("Đã lưu ghi chú tạm trong phiên này");
   };
 
   return (
@@ -123,7 +123,7 @@ export default function RichTextNoteComposer({
           : "h-[348px] w-[min(600px,calc(100vw-32px))]"
       }`}
     >
-      {/* Kindred 52px Composer Header (Slate-Emerald VPBank Fusion) */}
+      {/* Kindred 52px Composer Header (Slate-Emerald) */}
       <header className="flex h-[50px] shrink-0 items-center gap-2.5 bg-[#365a4e] px-4 text-[#f5f8f8]">
         <span className="text-sm">&#8964;</span>
         <h2 className="text-[15px] font-bold tracking-tight">

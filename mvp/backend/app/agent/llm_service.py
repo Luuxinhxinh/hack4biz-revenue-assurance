@@ -1,17 +1,17 @@
-"""AI Agent service orchestrating Gemini 2.5 Flash, citation/PII guardrails, and offline fallback."""
+"""AI Agent service orchestrating Gemini, citation/PII guardrails, and offline fallback."""
 
 from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
+from ..governance.approval import L1_THRESHOLD_VND
+from .verifier import verify_text_output
+from ..engine.labels import CAUSE_LABELS_VI, causes_vi, date_vi, payout_text_vi, proposal_note_vi, vnd_vi
 from ..governance.pii_masker import mask_order_payload, mask_text
 
-_BACKEND_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+from .gemini_gateway import GeminiGateway, GeminiUnavailable, load_backend_env, load_gemini_keys, load_model_chain
 from .prompts import (
     DEFAULT_GEMINI_MODEL,
     MODEL_CONFIG,
@@ -116,26 +116,9 @@ def verify_and_ground_citations(
 
 
 _VI_CAUSE_LABELS: dict[str, str] = {
-    "COD_NOT_REMITTED": "COD đã thu nhưng chưa nộp về",
+    **CAUSE_LABELS_VI,
     "DUPLICATE_CAPTURE": "Khách bị trừ tiền hai lần (P0)",
     "CANCEL_NOT_REFUNDED": "Đơn hủy nhưng chưa hoàn tiền khách (P0)",
-    "ORDER_MAPPING_ERROR": "Gắn nhầm mã đơn hàng",
-    "TRANSFER_UNMATCHED": "Chuyển khoản chưa khớp mã đơn",
-    "FEE_OVERCHARGE": "Phí thu cao hơn hợp đồng",
-    "SETTLEMENT_LATE": "Tiền về chậm quá hạn cam kết",
-    "PROVIDER_HOLD": "Nhà cung cấp đang tạm giữ tiền",
-    "CHARGEBACK": "Bị ghi nợ tranh chấp thẻ",
-    "REFUND_NOT_SYNCED": "Đã hoàn tiền nhưng sổ chưa đảo",
-    "FALSE_PAYMENT_SUCCESS": "Báo đã thu nhưng chưa có tiền về",
-    "PARTIAL_PAYMENT": "Khách thanh toán thiếu",
-    "CASH_DRAWER_SHORT": "Tiền mặt cuối ca bị thiếu",
-    "PLATFORM_SUBSIDY_MISSING": "Chưa ghi nhận trợ giá sàn",
-    "FEE_NOT_ACCRUED": "Chưa hạch toán phí cổng",
-    "COMMISSION_NOT_ACCRUED": "Chưa hạch toán hoa hồng sàn",
-    "WITHHOLDING_NOT_ACCRUED": "Chưa ghi nhận thuế khấu trừ",
-    "STALE_FEE_SCHEDULE": "Nội bộ đang áp dụng biểu phí cũ",
-    "SHIPPING_OMITTED": "Quyết toán thiếu tiền phí ship",
-    "PAYOUT_NETTING": "Bị phạt payout dù giao đúng hạn",
 }
 
 _VI_OWNER_LABELS: dict[str, str] = {
@@ -146,6 +129,13 @@ _VI_OWNER_LABELS: dict[str, str] = {
     "store_ops": "Quản lý cửa hàng",
     "marketplace_ops": "Vận hành sàn TMĐT",
 }
+
+
+def _with_owner_name(finding: dict[str, Any], language: str) -> dict[str, Any]:
+    """Give the model 'Kế toán cửa hàng' instead of the internal code 'merchant_finance'."""
+    if language == "en":
+        return finding
+    return {k: _VI_OWNER_LABELS.get(v, v) if isinstance(v, str) else v for k, v in finding.items()}
 
 
 def _fallback_explain(finding: dict[str, Any], language: str) -> str:
@@ -206,36 +196,34 @@ def _fallback_explain(finding: dict[str, Any], language: str) -> str:
     # Vietnamese plain-language, scannable bullet layout
     if code == "IN_TRANSIT":
         return (
-            f"• Tình trạng: Đơn {oid} đang chờ tiền về đúng hạn (IN_TRANSIT — CHƯA MẤT TIỀN).\n"
-            f"• Số tiền: Net hợp đồng {net:,}đ · Tiền lệch hiện tại: 0đ.\n"
-            f"• Mốc thời gian: Dự kiến về {exp_date} (hết ân hạn {grace}).\n"
-            f"• Việc cần làm: Chưa cần khiếu nại hay ghi lỗ — chỉ theo dõi đến hết {grace}.\n"
+            f"• Tình trạng: Đơn {oid} đang chờ tiền về, vẫn trong hạn, chưa mất tiền.\n"
+            f"• Số tiền: Đáng lẽ nhận {vnd_vi(net)} · Tiền lệch hiện tại: 0đ.\n"
+            f"• Mốc thời gian: {payout_text_vi(finding)}\n"
+            f"• Việc cần làm: Chưa cần khiếu nại hay ghi lỗ — chờ đến hết ngày {date_vi(finding.get('grace_deadline_date'))}.\n"
             f"• Chứng từ: {cites}."
         )
     if code == "NONE":
         return (
-            f"• Tình trạng: Đơn {oid} đã khớp hoàn toàn (NONE).\n"
-            f"• Số tiền: Net hợp đồng {net:,}đ khớp tiền về {settled:,}đ (lệch 0đ).\n"
+            f"• Tình trạng: Đơn {oid} đã khớp hoàn toàn.\n"
+            f"• Số tiền: Đáng lẽ nhận {vnd_vi(net)} khớp tiền về {vnd_vi(settled)} (lệch 0đ).\n"
             f"• Việc cần làm: Không cần xử lý thêm.\n"
             f"• Chứng từ: {cites}."
         )
 
     cause_vi = _VI_CAUSE_LABELS.get(code, code)
     owner_vi = _VI_OWNER_LABELS.get(owner, owner)
-    tier_vi = "Duyệt 2 người (L2 Maker-Checker)" if tier == "L2_MAKER_CHECKER" else "Duyệt 1 người (L1)"
+    tier_vi = "cần 2 người duyệt khác nhau" if tier == "L2_MAKER_CHECKER" else "cần 1 người duyệt"
 
     if exposure < 0:
-        status_note = f"Đang giữ thừa tiền của khách {abs(exposure):,}đ (Ưu tiên P0)"
-        action_vi = f"Tạo đề xuất hoàn tiền / điều chỉnh sổ {abs(exposure):,}đ với {prov}."
+        status_note = f"đang giữ thừa tiền của khách {vnd_vi(abs(exposure))} (ưu tiên số 1)"
     elif exposure > 0:
-        status_note = f"Đang thiếu / có nguy cơ mất {exposure:,}đ"
-        action_vi = f"Tạo đề xuất khiếu nại / truy thu {exposure:,}đ từ {prov} (đã che PII)."
+        status_note = f"shop đang thiếu {vnd_vi(exposure)}"
     else:
-        status_note = "Tiền đã về đủ, chỉ cần điều chỉnh sổ sách (lệch tiền mặt 0đ)"
-        action_vi = "Tạo đề xuất hạch toán điều chỉnh sổ kế toán."
+        status_note = "tiền đã về đủ, chỉ cần điều chỉnh sổ sách"
+    action_vi = proposal_note_vi(finding)
 
-    net_str = f"{net:,}đ" if isinstance(net, int) else "chưa xác định"
-    overdue_note = f" · Quá hạn {days_overdue} ngày LV" if days_overdue > 0 else ""
+    net_str = f"{vnd_vi(net)}" if isinstance(net, int) else "chưa xác định"
+    overdue_note = f" Đã quá hạn {days_overdue} ngày làm việc." if days_overdue > 0 else ""
 
     trace = finding.get("cross_order_trace")
     trace_line = ""
@@ -248,9 +236,9 @@ def _fallback_explain(finding: dict[str, Any], language: str) -> str:
 
     return (
         f"• Nguyên nhân: {cause_vi} — {status_note}.\n"
-        f"• Số tiền: Net hợp đồng {net_str} · Đã về {settled:,}đ · Đang lệch {exposure:,}đ.\n"
-        f"• Mốc đối soát: Dự kiến {exp_date} · Hết ân hạn {grace}{overdue_note}.\n"
-        f"• Việc cần làm ({tier_vi}): {action_vi} (Phụ trách: {owner_vi}).\n"
+        f"• Số tiền: Đáng lẽ nhận {net_str} · Đã về {vnd_vi(settled)} · Đang lệch {vnd_vi(exposure)}.\n"
+        f"• Mốc thời gian: {payout_text_vi(finding)}{overdue_note}\n"
+        f"• Việc cần làm ({tier_vi}): {action_vi} Phụ trách: {owner_vi}.\n"
         f"• Chứng từ: {cites}.{trace_line}"
     )
 
@@ -284,21 +272,26 @@ def _fallback_draft_claim(finding: dict[str, Any], language: str) -> str:
             f"- Source Evidence IDs: {cites}"
         )
 
-    gl_line = (
-        "\n- Ghi chú sổ sách: Có thay đổi sổ kế toán/GL/AR — bắt buộc Duyệt 2 cấp L2 Maker-Checker."
+    approval = "2 người duyệt khác nhau" if tier == "L2_MAKER_CHECKER" else "1 người duyệt"
+    books = (
+        "Có thay đổi sổ kế toán, bắt buộc 2 người duyệt khác nhau."
         if modifies_books
-        else "\n- Ghi chú sổ sách: Chỉ gửi tra soát/khiếu nại đối tác, không sửa sổ."
+        else "Chỉ gửi đối tác tra soát, không sửa sổ."
     )
+    owner_vi = _VI_OWNER_LABELS.get(owner, owner)
+    # Nothing of a cancelled order belongs to the shop, whatever the contract net was.
+    owed = 0 if code == "CANCEL_NOT_REFUNDED" else finding.get("contractual_net_vnd") or 0
     return (
-        f"[PROPOSAL_ONLY — BẢN NHÁP CHỜ NGƯỜI DUYỆT ({tier})]\n"
-        f"Tiêu đề: Đề xuất xử lý / Khiếu nại đối soát đơn {oid} (Mã kênh: {ref})\n"
-        f"- Đối tác / Đội phụ trách: {prov} / {owner}\n"
-        f"- Mã nguyên nhân: {code}\n"
-        f"- Số tiền đề xuất xử lý: {amount:,}đ (Thông tin người mua đã che theo Luật BVDLCN: [MASKED_BUYER], [MASKED_PHONE])\n"
-        f"- Căn cứ chứng từ: {finding.get('reason_detail', '')}\n"
-        f"- Hành động đề xuất: {finding.get('proposed_action', '')}"
-        f"{gl_line}\n"
-        f"- Mã chứng từ đính kèm: {cites}"
+        f"[BẢN NHÁP — CHỈ ĐỀ XUẤT, cần {approval}]\n"
+        f"Tiêu đề: Đề xuất xử lý đơn {oid} (mã kênh: {ref})\n"
+        f"- Đối tác: {prov}. Phụ trách: {owner_vi}\n"
+        f"- Nguyên nhân: {CAUSE_LABELS_VI.get(code, code)}\n"
+        f"- Đề xuất: {proposal_note_vi(finding)}\n"
+        f"- Số liệu: đáng lẽ nhận {vnd_vi(owed)}, "
+        f"đã nhận {vnd_vi(finding.get('actual_settled_vnd') or 0)}\n"
+        f"- Ghi chú sổ sách: {books}\n"
+        f"- Chứng từ đính kèm: {cites}\n"
+        "Thông tin người mua đã được ẩn."
     )
 
 
@@ -307,17 +300,22 @@ def _fallback_channel_summary(channel_report: dict[str, Any], language: str) -> 
     alts = channel_report.get("vpbank_alternatives", [])
     products = ", ".join(a["vpbank_product"] for a in alts)
     change_or_drop = [r for r in recs if r["action"] in {"CHANGE_PROVIDER", "DROP"}]
+    headline = (channel_report.get("headline") or {}).get("text", "")
+    steps = " ".join(r["next_step"] for r in change_or_drop if r.get("next_step"))
+    advice = f"{headline} {steps}".strip()
     if language == "en":
         return (
             f"Reviewed {len(recs)} payment rails for {channel_report['merchant_name']} "
             f"({len(change_or_drop)} flagged for provider review/reduction). "
+            f"{advice} "
             f"Closest VPBank options under §6.3: {products}. "
             f"{channel_report.get('pricing_policy_note', '')}"
         )
     return (
         f"Đã phân tích {len(recs)} tuyến thu tiền của {channel_report['merchant_name']} "
-        f"(trong đó {len(change_or_drop)} tuyến cần đổi/giảm rủi ro). "
-        f"Giải pháp VPBank tương ứng theo §6.3: {products}. "
+        f"(trong đó {len(change_or_drop)} tuyến nên đổi đối tác hoặc ngừng). "
+        f"{advice} "
+        f"Phương án VPBank để so sánh: {products}. "
         f"{channel_report.get('pricing_policy_note', '')}"
     )
 
@@ -364,7 +362,7 @@ def _fallback_chat_answer(
         aml = patterns.get("aml_signals") or {}
         if clusters or batch:
             top_clusters = "; ".join(
-                f"{c['provider_code']}/{c['root_cause_code']} ({c['count']} đơn, {abs(c['total_open_exposure_vnd']):,}đ)"
+                f"{c['provider_code']}/{c['root_cause_code']} ({c['count']} đơn, {vnd_vi(abs(c['total_open_exposure_vnd']))})"
                 for c in clusters[:4]
             ) or "0"
             if language == "en":
@@ -387,7 +385,7 @@ def _fallback_chat_answer(
                 )
             cluster_lines = "\n".join(
                 f"  - **{c['provider_code']}** — {_VI_CAUSE_LABELS.get(c['root_cause_code'], c['root_cause_code'])}: "
-                f"{c['count']} đơn (**{abs(c['total_open_exposure_vnd']):,}đ**) · {', '.join(c.get('order_ids', [])[:4])}"
+                f"{c['count']} đơn (**{vnd_vi(abs(c['total_open_exposure_vnd']))}**) · {', '.join(c.get('order_ids', [])[:4])}"
                 + (f" (+{len(c['order_ids']) - 4})" if len(c.get("order_ids", [])) > 4 else "")
                 + (f" → *Cách xử lý:* {c['recommended_action_vi']}" if c.get("recommended_action_vi") else "")
                 for c in clusters[:6]
@@ -396,7 +394,7 @@ def _fallback_chat_answer(
             owner_batches = batch.get("batches_by_owner") or []
             owner_lines = "\n".join(
                 f"  - **{_VI_OWNER_LABELS.get(b['owner'], b['owner'])}**: "
-                f"{b['count']} đơn (**{b.get('total_action_vnd', 0):,}đ**) · {', '.join(b.get('order_ids', [])[:4])}"
+                f"{b['count']} đơn (**{vnd_vi(b.get('total_action_vnd', 0))}**) · {', '.join(b.get('order_ids', [])[:4])}"
                 + (f" (+{len(b['order_ids']) - 4})" if len(b.get("order_ids", [])) > 4 else "")
                 for b in owner_batches[:4]
             )
@@ -411,7 +409,7 @@ def _fallback_chat_answer(
 
             aml_section = (
                 f"\n3. Cảnh báo AML & Dòng tiền ngoài bán hàng\n"
-                f"  - Phát hiện **{aml.get('count', 0)} giao dịch** chủ hộ tự nạp vốn (**{aml.get('total_vnd', 0):,}đ**) — kiểm tra nguồn gốc tiền và giữ tách riêng khỏi doanh thu bán hàng."
+                f"  - Phát hiện **{aml.get('count', 0)} giao dịch** chủ hộ tự nạp vốn (**{vnd_vi(aml.get('total_vnd', 0))}**) — kiểm tra nguồn gốc tiền và giữ tách riêng khỏi doanh thu bán hàng."
                 if aml.get("count")
                 else ""
             )
@@ -419,21 +417,24 @@ def _fallback_chat_answer(
             return (
                 f"1. Tổng hợp cụm lỗi & cách xử lý — {shop_label}\n"
                 f"• **Cần xử lý:** {batch.get('actionable_count', 0)} đơn · "
-                f"**Đã tự loại:** {batch.get('excluded_in_transit_count', 0)} đơn đang chờ tiền về đúng hạn (IN_TRANSIT){transit_note}.\n"
+                f"**Đã tự loại:** {batch.get('excluded_in_transit_count', 0)} đơn đang chờ tiền về trong hạn{transit_note}.\n"
                 f"**Chi tiết từng cụm & hướng dẫn xử lý:**\n{cluster_lines}\n"
                 f"2. Phân công, Phê duyệt & Thao tác trên hệ thống\n"
                 f"**Đầu mối phụ trách:**\n{owner_lines}\n"
                 f"**Thao tác từng bước:**\n"
-                f"  - **Bước 1 (Ưu tiên P0 — Tiền khách hàng):** Xử lý trước {batch.get('p0_customer_money_count', 0)} đơn{p0_note} nếu có.\n"
-                f"  - **Bước 2 (Tạo đề xuất / Khiếu nại gộp):** Mở tab **Đơn cần xử lý** → bấm **Khiếu nại gộp** (hoặc **Xem** từng đơn → **Tạo đề xuất xử lý**).\n"
-                f"  - **Bước 3 (Phê duyệt an toàn):** {batch.get('l2_maker_checker_count', 0)} đơn cần **Duyệt kép L2 (2 người khác nhau)**; {batch.get('l1_single_count', 0)} đơn cần **Duyệt đơn L1 (1 người)**."
+                f"  - **Bước 1 (Tiền của khách, ưu tiên số 1):** Xử lý trước {batch.get('p0_customer_money_count', 0)} đơn{p0_note} nếu có.\n"
+                f"  - **Bước 2 (Tạo đề xuất):** Mở tab **Đơn cần xử lý** → bấm **Xử lý gộp** (hoặc **Xem** từng đơn → **Tạo đề xuất xử lý**).\n"
+                f"  - **Bước 3 (Duyệt):** {batch.get('l2_maker_checker_count', 0)} đơn cần **2 người duyệt khác nhau**; {batch.get('l1_single_count', 0)} đơn cần **1 người duyệt**."
                 f"{aml_section}"
             )
 
-    if any(k in q_low for k in ("customer money", "tiền của khách", "tiền khách", "p0", "duplicate", "hoàn tiền", "refund")):
+    asks_what_first = any(k in q_low for k in ("làm gì trước", "nên làm gì", "xử lý trước", "ưu tiên gì", "should i do", "do first"))
+    if (asks_what_first and p0_orders) or any(k in q_low for k in ("customer money", "tiền của khách", "tiền khách", "p0", "duplicate", "hoàn tiền", "refund")):
         if p0_orders:
             parts = [
                 f"{o['order_id']} ({o['root_cause_code']}, {abs(o['open_exposure_vnd']):,} VND)"
+                if language == "en"
+                else f"{o['order_id']} ({causes_vi({o['root_cause_code']})}, hoàn khách {vnd_vi(o['action_amount_vnd'])})"
                 for o in p0_orders[:5]
             ]
             if language == "en":
@@ -443,13 +444,13 @@ def _fallback_chat_answer(
                 )
             return (
                 f"Cửa hàng {shop_label} đang có {len(p0_orders)} đơn ưu tiên số 1 (P0 Tiền khách hàng): "
-                f"{'; '.join(parts)}. Vui lòng tạo đề xuất hoàn tiền/điều chỉnh sổ và duyệt L2 Maker-Checker."
+                f"{'; '.join(parts)}. Vui lòng tạo đề xuất hoàn tiền/điều chỉnh sổ rồi nhờ 2 người khác nhau duyệt."
             )
         if language == "en":
             return f"{shop_label} currently has 0 P0 customer-money exceptions."
         return f"Cửa hàng {shop_label} hiện không có đơn P0 nào đang giữ thừa tiền của khách."
 
-    if any(k in q_low for k in ("đơn lỗi", "có lỗi", "đơn lệch", "cần xử lý", "ngoại lệ", "exception", "error", "issue")):
+    if asks_what_first or any(k in q_low for k in ("đơn lỗi", "có lỗi", "đơn lệch", "cần xử lý", "ngoại lệ", "exception", "error", "issue")):
         patterns = insights.get("patterns") or {}
         batch = insights.get("batch_plan") or {}
         clusters = patterns.get("pattern_clusters") or []
@@ -502,7 +503,7 @@ def _fallback_chat_answer(
                 "Ask me about exception orders, P0 cases, or channel optimization."
             )
         return (
-            f"Dạ hôm nay là ngày **{now_str}**. Em Ngọc xinh iu đang mở sổ đối soát của **{shop_label}** "
+            f"Dạ hôm nay là ngày **{now_str}**. Em đang mở sổ đối soát của **{shop_label}** "
             f"(dữ liệu kỳ **01/09 – 02/12/2026**, gồm {summary.get('total_orders', 0)} đơn). "
             "Anh/chị cần kiểm tra đơn lỗi, đơn P0 hay tối ưu kênh thu ạ?"
         )
@@ -515,7 +516,7 @@ def _fallback_chat_answer(
                 "and (3) compare payment channels & VPBank alternatives."
             )
         return (
-            f"Dạ chào anh/chị! Em là **Ngọc xinh iu**, trợ lý đối soát của **{shop_label}**.\n"
+            f"Dạ chào anh/chị! Em là **Trợ lý đối soát** của **{shop_label}**.\n"
             "• Kiểm tra đơn lệch tiền & đơn giữ thừa tiền khách cần hoàn trước.\n"
             "• Giải thích nguyên nhân & soạn sẵn hồ sơ khiếu nại (đã ẩn thông tin khách).\n"
             "• Tư vấn kênh thu tiền hiệu quả & giải pháp VPBank phù hợp."
@@ -524,7 +525,7 @@ def _fallback_chat_answer(
     if any(k in q_low for k in ("cảm ơn", "thank", "tuyệt", "ok em", "oke em")):
         if language == "en":
             return f"You're welcome! Let me know anytime you need to check {shop_label}'s orders or payouts."
-        return f"Dạ không có gì ạ! Khi nào cần kiểm tra đơn lệch tiền hay dòng tiền của **{shop_label}**, anh/chị cứ nhắn em Ngọc xinh iu nhé."
+        return f"Dạ không có gì ạ! Khi nào cần kiểm tra đơn lệch tiền hay dòng tiền của **{shop_label}**, anh/chị cứ nhắn em nhé."
 
     if any(k in q_low for k in ("thuế", "tax", "khai thuế", "nộp thuế")):
         gmv = summary.get("total_gmv_vnd", 0)
@@ -538,8 +539,8 @@ def _fallback_chat_answer(
             )
         return (
             f"Em không tính số thuế phải nộp hay tư vấn thuế ạ. Để tham khảo đối chiếu, "
-            f"**{shop_label}** có tổng doanh thu bán hàng **{gmv:,}đ** và tiền thực về **{settled:,}đ** "
-            "(khoản `withholding` trong dữ liệu mẫu chỉ là điều khoản hợp đồng giả lập, không phải thuế suất pháp định). "
+            f"**{shop_label}** có tổng giá trị đơn **{vnd_vi(gmv)}** (gồm cả đơn hủy, đơn hoàn) và đã nhận **{vnd_vi(settled)}** "
+            "(khoản khấu trừ trong dữ liệu mẫu chỉ là điều khoản hợp đồng giả lập, không phải thuế). "
             "Anh/chị vui lòng hỏi kế toán hoặc cơ quan thuế để xác định số phải khai."
         )
 
@@ -557,15 +558,15 @@ def _fallback_chat_answer(
     if any(k in q_low for k in ("tiền đã về", "đã về", "thực nhận", "settled", "received")):
         settled = summary.get("total_settled_vnd", 0)
         deduct = summary.get("total_deductions_vnd", 0)
-        cnet = summary.get("total_contractual_net_vnd", 0)
+        owed = summary.get("entitled_vnd", 0)
         if language == "en":
             return (
-                f"Settled to {shop_label}'s bank account: {settled:,} VND "
-                f"(after {deduct:,} VND fees/deductions; contractual net across all orders: {cnet:,} VND)."
+                f"Received by {shop_label}, cash included: {settled:,} VND "
+                f"(after {deduct:,} VND fees/deductions). The shop should end up with {owed:,} VND."
             )
         return (
-            f"Tiền bán hàng đã về tài khoản ({shop_label}): {settled:,}đ "
-            f"(đã trừ phí & khấu trừ {deduct:,}đ; tổng thực nhận theo hợp đồng là {cnet:,}đ)."
+            f"**{shop_label}** đã nhận **{vnd_vi(settled)}**, gồm tiền mặt và tiền vào tài khoản. "
+            f"Đáng lẽ nhận **{vnd_vi(owed)}** sau phí và khấu trừ {vnd_vi(deduct)}."
         )
 
     if any(k in q_low for k in ("doanh thu", "gmv", "bán được", "revenue", "sales")):
@@ -578,8 +579,8 @@ def _fallback_chat_answer(
                 f"({exc_ord} exception orders under review)."
             )
         return (
-            f"Tổng doanh thu bán hàng của {shop_label}: {gmv:,}đ "
-            f"trên {total_ord} đơn hàng (trong đó có {exc_ord} đơn lệch cần kiểm tra)."
+            f"Tổng giá trị đơn của {shop_label}: {vnd_vi(gmv)} trên {total_ord} đơn, gồm cả đơn hủy và đơn hoàn "
+            f"(có {exc_ord} đơn lệch cần kiểm tra)."
         )
 
     if any(k in q_low for k in ("phí", "khấu trừ", "fee", "deduction")):
@@ -587,7 +588,7 @@ def _fallback_chat_answer(
         deduct = summary.get("total_deductions_vnd", 0)
         if language == "en":
             return f"Effective fee rate for {shop_label}: {fee_pct}% (total deductions: {deduct:,} VND)."
-        return f"Tổng phí & khấu trừ của {shop_label}: {deduct:,}đ (tỷ lệ phí thực tế {fee_pct}%)."
+        return f"Tổng phí & khấu trừ của {shop_label}: {vnd_vi(deduct)} (tỷ lệ phí thực tế {fee_pct}%)."
 
     if any(k in q_low for k in ("tổng quan", "overview", "tình hình", "báo cáo", "summary", "kênh", "channel", "vpbank", "đối soát", "ageing", "lệch")):
         cites = ", ".join(citations[:8]) if citations else shop_label
@@ -602,18 +603,18 @@ def _fallback_chat_answer(
         return (
             f"Tổng quan {shop_label}: {summary.get('total_orders', 0)} đơn hàng, "
             f"tỷ lệ khớp {summary.get('match_rate_pct', 0)}%, {summary.get('exception_orders', 0)} đơn cần kiểm tra, "
-            f"tiền có nguy cơ thất thoát {summary.get('positive_exposure_at_risk_vnd', 0):,}đ, "
-            f"tiền khách đang giữ thừa {summary.get('excess_customer_money_vnd', 0):,}đ. "
+            f"tiền có nguy cơ thất thoát {vnd_vi(summary.get('positive_exposure_at_risk_vnd', 0))}, "
+            f"tiền khách đang giữ thừa {vnd_vi(summary.get('excess_customer_money_vnd', 0))}. "
             f"Đơn liên quan: {cites}."
         )
 
     if language == "en":
         return (
-            f"That's outside my scope — I'm Ngọc xinh iu, dedicated to revenue reconciliation for **{shop_label}**. "
+            f"That's outside my scope — I'm the RevAssure AI assistant, dedicated to revenue reconciliation for **{shop_label}**. "
             "Try asking about exception orders, customer-money cases, or channel optimization!"
         )
     return (
-        f"Dạ câu này nằm ngoài phạm vi công việc rồi ạ — em Ngọc xinh iu chỉ chuyên hỗ trợ đối soát dòng tiền cho **{shop_label}**. "
+        f"Dạ câu này nằm ngoài phạm vi công việc rồi ạ — em chỉ chuyên hỗ trợ đối soát dòng tiền cho **{shop_label}**. "
         "Anh/chị thử hỏi em về đơn lỗi, đơn giữ tiền khách hay tối ưu kênh thu nhé!"
     )
 
@@ -621,27 +622,13 @@ def _fallback_chat_answer(
 class _GeminiGenAIClient:
     """Thin live adapter wrapping google-genai SDK for DEFAULT_GEMINI_MODEL."""
 
-    def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_MODEL):
-        from google import genai
-        from google.genai import types
-
-        self._client = genai.Client(api_key=api_key)
-        self._types = types
+    def __init__(self, api_keys: list[str], model: str = DEFAULT_GEMINI_MODEL):
+        self._keys = api_keys
         self.model = model
 
     def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> str:
-        config = self._types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=kwargs.get("temperature", MODEL_CONFIG["temperature"]),
-            top_p=kwargs.get("top_p", MODEL_CONFIG["top_p"]),
-            max_output_tokens=kwargs.get("max_output_tokens", MODEL_CONFIG["max_output_tokens"]),
-            thinking_config=self._types.ThinkingConfig(thinking_budget=0),
-        )
-        resp = self._client.models.generate_content(
-            model=self.model,
-            contents=user_prompt,
-            config=config,
-        )
+        gateway = GeminiGateway(self._keys, load_model_chain(self.model))
+        resp = gateway.generate(contents=user_prompt, system_instruction=system_prompt)
         text = getattr(resp, "text", None) or ""
         if not text.strip():
             raise RuntimeError("Empty response from Gemini API")
@@ -658,16 +645,11 @@ class AIService:
         api_key: str | None = None,
         model_name: str | None = None,
     ):
-        if _BACKEND_ENV_PATH.exists():
-            load_dotenv(dotenv_path=_BACKEND_ENV_PATH, override=False)
+        load_backend_env()
         self.model_name = model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
         self._explicit_client = llm_client
         self._configured_mode = (llm_mode or os.getenv("LLM_MODE", "")).strip().lower()
-        self._api_key = (
-            api_key
-            if api_key is not None
-            else os.getenv("GEMINI_API_KEY", "").strip()
-        )
+        self._api_keys = [api_key] if api_key else ([] if api_key is not None else load_gemini_keys())
         self._live_client: Any | None = None
 
     def _resolve_client(self) -> tuple[Any | None, str | None]:
@@ -675,12 +657,12 @@ class AIService:
             return None, "configured_fallback_mode"
         if self._explicit_client is not None:
             return self._explicit_client, None
-        if not self._api_key or self._api_key == "your_gemini_api_key_here":
+        if not self._api_keys:
             return None, "missing_gemini_api_key"
         if self._live_client is None:
             try:
                 self._live_client = _GeminiGenAIClient(
-                    api_key=self._api_key, model=self.model_name
+                    api_keys=self._api_keys, model=self.model_name
                 )
             except Exception as exc:
                 return None, f"gemini_init_error: {exc.__class__.__name__}"
@@ -691,28 +673,47 @@ class AIService:
         system_prompt: str,
         user_prompt: str,
         fallback_fn: Any,
+        context: Any,
         raw_pii_values: list[str] | None = None,
-    ) -> tuple[str, str, str | None]:
+    ) -> tuple[str, str, str | None, dict[str, Any]]:
+        """Return (text, mode, fallback reason, output check).
+
+        Live text may only use figures and record IDs found in ``context``. It gets one retry
+        that names the problem; after that the deterministic template is shown instead.
+        """
+        check: dict[str, Any] = {"passed": True, "failed_rules": [], "retries": 0}
         client, skip_reason = self._resolve_client()
         if client is None:
-            text = mask_text(fallback_fn(), raw_pii_values)
-            return text, "fallback", skip_reason
+            return mask_text(fallback_fn(), raw_pii_values), "fallback", skip_reason, check
 
+        prompt = user_prompt
         try:
-            raw_out = client.generate(
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                model=self.model_name,
-                temperature=MODEL_CONFIG["temperature"],
-                max_output_tokens=MODEL_CONFIG["max_output_tokens"],
-            )
-            cleaned = mask_text((raw_out or "").strip(), raw_pii_values)
-            if not cleaned:
-                raise RuntimeError("Empty LLM output")
-            return cleaned, "live", None
+            for attempt in range(2):
+                raw_out = client.generate(
+                    system_prompt=system_prompt,
+                    user_prompt=prompt,
+                    model=self.model_name,
+                    temperature=MODEL_CONFIG["temperature"],
+                    max_output_tokens=MODEL_CONFIG["max_output_tokens"],
+                )
+                cleaned = mask_text((raw_out or "").strip(), raw_pii_values)
+                if not cleaned:
+                    raise RuntimeError("Empty LLM output")
+                verdict = verify_text_output(cleaned, [context, L1_THRESHOLD_VND], raw_pii_values)
+                check = {"passed": verdict["passed"], "failed_rules": verdict["failed_rules"], "retries": attempt}
+                if verdict["passed"]:
+                    return cleaned, "live", None, check
+                problems = "; ".join(c["detail"] for c in verdict["checks"] if not c["passed"])
+                prompt = (
+                    f"{user_prompt}\n\nYOUR PREVIOUS ANSWER WAS REJECTED: {problems}. "
+                    "Answer again. Use only figures and record IDs that appear in the JSON above, "
+                    "do not add or subtract amounts, and never say an action was already carried out."
+                )
+            reason = f"output_rejected: {', '.join(check['failed_rules'])}"
         except Exception as exc:
-            text = mask_text(fallback_fn(), raw_pii_values)
-            return text, "fallback", f"llm_runtime_error: {exc.__class__.__name__}"
+            name = exc.reason if isinstance(exc, GeminiUnavailable) else exc.__class__.__name__
+            reason = f"llm_runtime_error: {name}"
+        return mask_text(fallback_fn(), raw_pii_values), "fallback", reason, check
 
     def advise_channels(
         self,
@@ -731,15 +732,17 @@ class AIService:
             }
 
         user_prompt = build_channel_advisory_prompt(masked_report, language=lang)
-        summary, mode_used, reason = self._invoke_with_fallback(
+        summary, mode_used, reason, output_check = self._invoke_with_fallback(
             SYSTEM_GUARDRAIL_PROMPT,
             user_prompt,
             lambda: _fallback_channel_summary(masked_report, lang),
+            context=masked_report,
         )
         return {
             "summary": summary,
             "llm_mode_used": mode_used,
             "fallback_reason": reason,
+            "output_check": output_check,
             "language": lang,
         }
 
@@ -752,11 +755,15 @@ class AIService:
         lang = _norm_lang(language)
         safe_finding = mask_order_payload(masked_finding, extra_pii_values=raw_pii_values)
         citations = extract_citations(safe_finding)
-        user_prompt = build_explain_prompt(safe_finding, language=lang)
-        explanation, mode_used, fallback_reason = self._invoke_with_fallback(
+        user_prompt = build_explain_prompt(
+            {**_with_owner_name(safe_finding, lang), "payout_date_explanation": payout_text_vi(safe_finding)},
+            language=lang,
+        )
+        explanation, mode_used, fallback_reason, output_check = self._invoke_with_fallback(
             SYSTEM_GUARDRAIL_PROMPT,
             user_prompt,
             lambda: _fallback_explain(safe_finding, lang),
+            context=safe_finding,
             raw_pii_values=raw_pii_values,
         )
         explanation, citations_verified = verify_and_ground_citations(
@@ -780,6 +787,7 @@ class AIService:
             "language": lang,
             "llm_mode_used": mode_used,
             "fallback_reason": fallback_reason,
+            "output_check": output_check,
             "citations": citations,
             "citations_verified": citations_verified,
             "explanation": explanation,
@@ -794,11 +802,12 @@ class AIService:
         lang = _norm_lang(language)
         safe_finding = mask_order_payload(masked_finding, extra_pii_values=raw_pii_values)
         citations = extract_citations(safe_finding)
-        user_prompt = build_draft_claim_prompt(safe_finding, language=lang)
-        draft_text, mode_used, fallback_reason = self._invoke_with_fallback(
+        user_prompt = build_draft_claim_prompt(_with_owner_name(safe_finding, lang), language=lang)
+        draft_text, mode_used, fallback_reason, output_check = self._invoke_with_fallback(
             SYSTEM_GUARDRAIL_PROMPT,
             user_prompt,
             lambda: _fallback_draft_claim(safe_finding, lang),
+            context=safe_finding,
             raw_pii_values=raw_pii_values,
         )
         return {
@@ -815,6 +824,7 @@ class AIService:
             "language": lang,
             "llm_mode_used": mode_used,
             "fallback_reason": fallback_reason,
+            "output_check": output_check,
             "citations": citations,
             "draft_text": draft_text,
         }
@@ -866,10 +876,10 @@ class AIService:
                 "for named human approval (L1 single approver <= 1,000,000 VND with no book change; "
                 "L2 dual Maker-Checker > 1,000,000 VND or any book/GL edit)."
                 if lang == "en"
-                else "Từ chối thực thi trực tiếp (Chính sách PROPOSAL_ONLY): RevAssure AI tuyệt đối không tự "
-                "hoàn tiền, chuyển tiền, gửi khiếu nại, xóa nợ hay sửa sổ kế toán. Vui lòng tạo đề xuất để "
-                "người có tên phê duyệt (L1 cho khoản <= 1.000.000đ không sửa sổ; L2 Maker-Checker 2 người "
-                "cho khoản > 1.000.000đ hoặc mọi thay đổi sổ sách)."
+                else "Trợ lý chỉ đề xuất, không tự "
+                "hoàn tiền, chuyển tiền, gửi khiếu nại, xóa nợ hay sửa sổ kế toán. Anh/chị hãy tạo đề xuất để "
+                "người có tên duyệt: 1 người cho khoản không quá 1.000.000đ và không sửa sổ; 2 người khác nhau "
+                "cho khoản lớn hơn hoặc có sửa sổ."
             )
             return {
                 "merchant_id": merchant_id,
@@ -898,12 +908,13 @@ class AIService:
             user_question=mask_text(user_question, raw_pii_values),
             language=lang,
         )
-        answer, mode_used, fallback_reason = self._invoke_with_fallback(
+        answer, mode_used, fallback_reason, output_check = self._invoke_with_fallback(
             SYSTEM_GUARDRAIL_PROMPT,
             user_prompt,
             lambda: _fallback_chat_answer(
                 merchant_id, safe_context, user_question, lang, citations
             ),
+            context=[safe_context, user_question],
             raw_pii_values=raw_pii_values,
         )
         return {
@@ -914,6 +925,7 @@ class AIService:
             "execution_mode": "PROPOSAL_ONLY",
             "llm_mode_used": mode_used,
             "fallback_reason": fallback_reason,
+            "output_check": output_check,
             "citations": citations,
             "answer": answer,
         }

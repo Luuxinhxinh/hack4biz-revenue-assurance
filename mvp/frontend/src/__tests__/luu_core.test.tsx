@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import OverviewDashboard from "@/components/OverviewDashboard";
 import TriageQueue from "@/components/TriageQueue";
 import ForensicDrawer from "@/components/ForensicDrawer";
-import ApprovalModal from "@/components/ApprovalModal";
 import ConsentModal from "@/components/ConsentModal";
 import type {
   MerchantOverview,
@@ -25,6 +24,7 @@ const mockOverview: MerchantOverview = {
     total_gmv_vnd: 48500000,
     total_customer_payable_vnd: 47200000,
     total_contractual_net_vnd: 44800000,
+    entitled_vnd: 44800000,
     total_settled_vnd: 43100000,
     total_deductions_vnd: 2400000,
     effective_fee_pct: 5.08,
@@ -50,23 +50,23 @@ const mockNonSales: NonSalesResponse = {
     {
       statement_line_id: "BNK-90001",
       amount_vnd: 14800000,
-      description: "OWNER_TOPUP Nop tien chu ho",
+      description: "NOP TIEN MAT",
       value_date: "2026-10-12",
-      category: "OWNER_TOPUP",
+      bank_category: "OWNER_TOPUP",
     },
     {
       statement_line_id: "BNK-90002",
       amount_vnd: 200000,
-      description: "INTEREST Lai tien gui thang 10",
+      description: "TRA LAI TIEN GUI",
       value_date: "2026-10-31",
-      category: "INTEREST",
+      bank_category: "INTEREST",
     },
     {
       statement_line_id: "BNK-90003",
       amount_vnd: -55000,
-      description: "BANK_FEE Phi duy tri tai khoan",
+      description: "PHI DICH VU TAI KHOAN",
       value_date: "2026-10-31",
-      category: "BANK_FEE",
+      bank_category: "BANK_FEE",
     },
   ],
   period_adjustments: [
@@ -176,7 +176,7 @@ describe("Slice 1: OverviewDashboard", () => {
     expect(screen.getByText(/43\.100\.000/)).toBeInTheDocument();
     expect(screen.getByText(/5(\.08|,08)%/)).toBeInTheDocument();
     expect(screen.getByText(/2(\.3|,3)/)).toBeInTheDocument();
-    expect(screen.getByText(/777\.193/)).toBeInTheDocument();
+    expect(screen.queryByText(/777\.193/)).not.toBeInTheDocument();
 
     // Ageing buckets
     expect(screen.getByText(/0–7 ngày|0_7d/i)).toBeInTheDocument();
@@ -188,10 +188,10 @@ describe("Slice 1: OverviewDashboard", () => {
 
     // Separated Non-Sales / AML section
     const nonSalesSection = screen.getByTestId("non-sales-section");
-    expect(within(nonSalesSection).getAllByText(/OWNER_TOPUP/).length).toBeGreaterThanOrEqual(1);
-    expect(within(nonSalesSection).getAllByText(/AML/i).length).toBeGreaterThanOrEqual(1);
-    expect(within(nonSalesSection).getAllByText(/INTEREST/).length).toBeGreaterThanOrEqual(1);
-    expect(within(nonSalesSection).getAllByText(/BANK_FEE/).length).toBeGreaterThanOrEqual(1);
+    expect(within(nonSalesSection).getAllByText(/Chủ shop nộp tiền/).length).toBeGreaterThanOrEqual(1);
+    expect(within(nonSalesSection).getAllByText(/Cần kiểm tra nguồn tiền/).length).toBeGreaterThanOrEqual(1);
+    expect(within(nonSalesSection).getAllByText(/Lãi tiền gửi/).length).toBeGreaterThanOrEqual(1);
+    expect(within(nonSalesSection).getAllByText(/Phí dịch vụ ngân hàng/).length).toBeGreaterThanOrEqual(1);
     expect(within(nonSalesSection).getAllByText(/adjustment/i).length).toBeGreaterThanOrEqual(1);
     expect(within(nonSalesSection).getByText(/14\.800\.000/)).toBeInTheDocument();
   });
@@ -306,7 +306,7 @@ describe("Slice 3: ForensicDrawer", () => {
     expect(onCreate).toHaveBeenCalledWith(order);
   });
 
-  it("strictly disables 'Tạo đề xuất xử lý' for IN_TRANSIT and NONE orders", () => {
+  it("offers no proposal button for IN_TRANSIT and NONE orders", () => {
     const inTransit = makeOrder({
       order_id: "ORD-02186",
       root_cause_code: "IN_TRANSIT",
@@ -322,9 +322,7 @@ describe("Slice 3: ForensicDrawer", () => {
       />
     );
 
-    expect(
-      screen.getByRole("button", { name: /Tạo đề xuất xử lý/i })
-    ).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /đề xuất/i })).toBeNull();
     expect(screen.getByText(/Chờ — Chưa cần xử lý|chưa đến hạn/i)).toBeInTheDocument();
 
     const cleanOrder = makeOrder({
@@ -342,249 +340,11 @@ describe("Slice 3: ForensicDrawer", () => {
       />
     );
 
-    expect(
-      screen.getByRole("button", { name: /Tạo đề xuất xử lý/i })
-    ).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /đề xuất/i })).toBeNull();
   });
 });
 
-describe("Slice 4: ApprovalModal", () => {
-  it("runs L1 single named approver flow for <=1M non-book-changing proposal", async () => {
-    const order = makeOrder();
-    const onUpdated = vi.fn();
-
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-      const u = String(url);
-      if (u.endsWith("/approvals")) {
-        return jsonResponse({
-          proposal_id: "PRP-L1-001",
-          merchant_id: "MCH-018",
-          order_id: "ORD-00047",
-          root_cause_code: "COD_UNSETTLED",
-          action_type: "PROVIDER_CLAIM_PROPOSAL",
-          action_amount_vnd: 418460,
-          modifies_books: false,
-          requires_dual_approval: false,
-          accountable_owner: "ops",
-          summary: "Truy soát COD",
-          evidence_pack: order,
-          status: "PENDING_L1",
-          maker_name: null,
-          maker_note: null,
-          maker_at: null,
-          checker_name: null,
-          checker_note: null,
-          checker_at: null,
-          created_at: "2026-12-14T10:00:00Z",
-          execution_mode: "PROPOSAL_ONLY",
-        });
-      }
-      if (u.endsWith("/approvals/PRP-L1-001/approve")) {
-        return jsonResponse({
-          proposal_id: "PRP-L1-001",
-          merchant_id: "MCH-018",
-          order_id: "ORD-00047",
-          root_cause_code: "COD_UNSETTLED",
-          action_type: "PROVIDER_CLAIM_PROPOSAL",
-          action_amount_vnd: 418460,
-          modifies_books: false,
-          requires_dual_approval: false,
-          accountable_owner: "ops",
-          summary: "Truy soát COD",
-          evidence_pack: order,
-          status: "APPROVED",
-          maker_name: "Minh Ops",
-          maker_note: "Đồng ý",
-          maker_at: "2026-12-14T10:05:00Z",
-          checker_name: null,
-          checker_note: null,
-          checker_at: null,
-          created_at: "2026-12-14T10:00:00Z",
-          execution_mode: "PROPOSAL_ONLY",
-        });
-      }
-      return jsonResponse({ detail: "Not found" }, 404);
-    });
-
-    render(
-      <ApprovalModal
-        order={order}
-        merchantId="MCH-018"
-        isOpen={true}
-        onClose={vi.fn()}
-        onUpdated={onUpdated}
-      />
-    );
-
-    expect(screen.getByText(/L1/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Tạo đề xuất/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("PRP-L1-001")).toBeInTheDocument();
-    });
-
-    fireEvent.change(screen.getByLabelText(/Người phê duyệt/i), {
-      target: { value: "Minh Ops" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Phê duyệt/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("APPROVED")).toBeInTheDocument();
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(onUpdated).toHaveBeenCalled();
-  });
-
-  it("enforces L2 Maker-Checker and renders HTTP 403 same-user error clearly", async () => {
-    const order = makeOrder({
-      order_id: "ORD-00373",
-      root_cause_code: "DUPLICATE_CAPTURE",
-      priority_tier: "P0",
-      action_amount_vnd: -922807,
-      open_exposure_vnd: -922807,
-      modifies_books: true,
-      requires_dual_approval: true,
-      approval_tier: "L2_MAKER_CHECKER",
-    });
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      const u = String(url);
-      if (u.endsWith("/approvals")) {
-        return jsonResponse({
-          proposal_id: "PRP-L2-001",
-          merchant_id: "MCH-018",
-          order_id: "ORD-00373",
-          root_cause_code: "DUPLICATE_CAPTURE",
-          action_type: "REFUND_AND_GL_REVERSAL_PROPOSAL",
-          action_amount_vnd: -922807,
-          modifies_books: true,
-          requires_dual_approval: true,
-          accountable_owner: "finance",
-          summary: "Hoàn tiền trùng lặp",
-          evidence_pack: order,
-          status: "PENDING_L2_MAKER",
-          maker_name: null,
-          maker_note: null,
-          maker_at: null,
-          checker_name: null,
-          checker_note: null,
-          checker_at: null,
-          created_at: "2026-12-14T10:00:00Z",
-          execution_mode: "PROPOSAL_ONLY",
-        });
-      }
-      if (u.endsWith("/approvals/PRP-L2-001/approve")) {
-        const body = JSON.parse(String(init?.body || "{}")) as {
-          approver_name?: string;
-        };
-        if (body.approver_name === "Lan Maker") {
-          // If already past maker step, simulate 403
-          if (checkerAttempt) {
-            return jsonResponse(
-              {
-                detail:
-                  "Segregation of duties violation: Checker must be a distinct user from Maker.",
-              },
-              403
-            );
-          }
-          checkerAttempt = true;
-          return jsonResponse({
-            proposal_id: "PRP-L2-001",
-            merchant_id: "MCH-018",
-            order_id: "ORD-00373",
-            root_cause_code: "DUPLICATE_CAPTURE",
-            action_type: "REFUND_AND_GL_REVERSAL_PROPOSAL",
-            action_amount_vnd: -922807,
-            modifies_books: true,
-            requires_dual_approval: true,
-            accountable_owner: "finance",
-            summary: "Hoàn tiền trùng lặp",
-            evidence_pack: order,
-            status: "PENDING_L2_CHECKER",
-            maker_name: "Lan Maker",
-            maker_note: "",
-            maker_at: "2026-12-14T10:05:00Z",
-            checker_name: null,
-            checker_note: null,
-            checker_at: null,
-            created_at: "2026-12-14T10:00:00Z",
-            execution_mode: "PROPOSAL_ONLY",
-          });
-        }
-        return jsonResponse({
-          proposal_id: "PRP-L2-001",
-          merchant_id: "MCH-018",
-          order_id: "ORD-00373",
-          root_cause_code: "DUPLICATE_CAPTURE",
-          action_type: "REFUND_AND_GL_REVERSAL_PROPOSAL",
-          action_amount_vnd: -922807,
-          modifies_books: true,
-          requires_dual_approval: true,
-          accountable_owner: "finance",
-          summary: "Hoàn tiền trùng lặp",
-          evidence_pack: order,
-          status: "APPROVED",
-          maker_name: "Lan Maker",
-          maker_note: "",
-          maker_at: "2026-12-14T10:05:00Z",
-          checker_name: body.approver_name,
-          checker_note: "",
-          checker_at: "2026-12-14T10:06:00Z",
-          created_at: "2026-12-14T10:00:00Z",
-          execution_mode: "PROPOSAL_ONLY",
-        });
-      }
-      return jsonResponse({ detail: "Not found" }, 404);
-    });
-
-    let checkerAttempt = false;
-
-    render(
-      <ApprovalModal
-        order={order}
-        merchantId="MCH-018"
-        isOpen={true}
-        onClose={vi.fn()}
-        onUpdated={vi.fn()}
-      />
-    );
-
-    expect(screen.getByText(/L2|Maker-Checker/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Tạo đề xuất/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("PENDING_L2_MAKER")).toBeInTheDocument();
-    });
-
-    // Maker approves
-    const input = screen.getByLabelText(/Maker|Checker|Người/i);
-    fireEvent.change(input, { target: { value: "Lan Maker" } });
-    fireEvent.click(screen.getByRole("button", { name: /Phê duyệt/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("PENDING_L2_CHECKER")).toBeInTheDocument();
-    });
-
-    // Same-user Checker rejected with 403
-    fireEvent.change(input, { target: { value: "Lan Maker" } });
-    fireEvent.click(screen.getByRole("button", { name: /Phê duyệt/i }));
-
-    await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        /Segregation of duties|403/i
-      );
-    });
-
-    // Distinct Checker succeeds
-    fireEvent.change(input, { target: { value: "Hung Checker" } });
-    fireEvent.click(screen.getByRole("button", { name: /Phê duyệt/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText("APPROVED")).toBeInTheDocument();
-    });
-  });
-});
+// Slice 4 (ApprovalModal) lives in approval_sessions.test.tsx.
 
 describe("Slice 5: ConsentModal", () => {
   it("shows locked state on 403 Consent Required, then unlocks verified revenue summary after grantConsent", async () => {
@@ -593,6 +353,7 @@ describe("Slice 5: ConsentModal", () => {
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       const u = String(url);
+      if (u.endsWith("/api/session")) return jsonResponse({ token: "token-owner" });
       if (u.endsWith("/financing-readiness")) {
         if (!granted) {
           return jsonResponse(
@@ -617,6 +378,9 @@ describe("Slice 5: ConsentModal", () => {
           verified_revenue_metrics: {
             total_orders: 60,
             match_rate_pct: 85.0,
+            gross_gmv_vnd: 50000000,
+            verified_orders: 50,
+            excluded_from_verified_vnd: { cancelled_or_returned: 1000000, money_not_received: 500000, needs_confirmation: 0 },
             verified_gmv_vnd: 48500000,
             verified_contractual_net_vnd: 44800000,
             verified_settled_vnd: 43100000,
@@ -653,11 +417,11 @@ describe("Slice 5: ConsentModal", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getAllByText(/Consent Required/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText(/Shop chưa đồng ý chia sẻ/)).toBeInTheDocument();
     });
-    expect(screen.getAllByText(/không kèm PII|zero-PII|0 PII/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/không kèm thông tin người mua/i).length).toBeGreaterThanOrEqual(1);
 
-    const submitBtn = screen.getByRole("button", { name: /Cấp quyền đồng ý/i });
+    const submitBtn = screen.getByRole("button", { name: /Đồng ý chia sẻ/i });
     expect(submitBtn).toBeDisabled();
 
     fireEvent.click(screen.getByRole("checkbox"));

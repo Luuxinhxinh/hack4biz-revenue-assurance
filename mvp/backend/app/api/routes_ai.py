@@ -14,7 +14,7 @@ from ..agent.llm_service import AIService, NON_ACTIONABLE_CODES
 from ..agent.tools import build_merchant_agent_insights, trace_cross_order_allocation
 from ..engine.channel_advisor import analyze_merchant_channels, normalize_language
 from ..engine.reconciler import ReconciliationEngine
-from ..governance.approval import list_audit_logs
+from ..governance.approval import latest_agent_review, list_audit_logs
 from ..governance.pii_masker import mask_order_payload
 from ..governance.session import SessionContext, current_session, enforce_session_merchant
 from ..governance.tenant_guard import require_merchant, require_merchant_order
@@ -196,12 +196,20 @@ def get_order_investigations(
 ) -> dict[str, Any]:
     """R2.6: Return previous AGENT_INVESTIGATION audit log entries for this order."""
     enforce_session_merchant(session, merchant_id, conn=conn, allow_rm=False)
-    require_merchant_order(engine, merchant_id, order_id)
+    finding = require_merchant_order(engine, merchant_id, order_id)
     logs = [
         lg for lg in list_audit_logs(conn, merchant_id)
         if lg["event_type"] == "AGENT_INVESTIGATION" and lg["order_id"] == order_id
     ]
-    return {"merchant_id": merchant_id, "order_id": order_id, "count": len(logs), "investigations": logs}
+    return {
+        "merchant_id": merchant_id,
+        "order_id": order_id,
+        "count": len(logs),
+        "agent_review": latest_agent_review(
+            conn, merchant_id, order_id, int(finding.get("action_amount_vnd") or 0)
+        ),
+        "investigations": logs,
+    }
 
 
 @router.post("/api/merchants/{merchant_id}/chat")
@@ -232,6 +240,10 @@ def post_copilot_chat(
         raw_pii.extend(_collect_order_raw_pii(engine, o["order_id"]))
 
     overview = engine.get_merchant_overview(scoped_mid)
+    # These totals still count cancelled orders; the assistant quotes entitled_vnd, as the screen does.
+    overview["summary"].pop("total_contractual_net_vnd", None)
+    for channel in overview["channels"]:
+        channel.pop("contractual_net_vnd", None)
     agent_insights = build_merchant_agent_insights(
         engine,
         scoped_mid,

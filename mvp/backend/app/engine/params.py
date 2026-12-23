@@ -56,13 +56,13 @@ PARAMS: dict[str, dict[str, Any]] = {
     "channel_min_sample_orders": {
         "value": 5,
         "unit": "đơn",
-        "reason": "Nhóm kênh dưới 5 đơn chỉ gắn MONITOR (chưa đủ cỡ mẫu để khuyên đổi/bỏ đối tác).",
+        "reason": "Nhóm kênh dưới 5 đơn thì giữ và chờ thêm dữ liệu (chưa đủ cỡ mẫu để khuyên đổi hoặc bỏ đối tác).",
         "source": "Giả định của đội (R12)",
     },
     "channel_change_error_rate_pct": {
         "value": 20.0,
         "unit": "%",
-        "reason": "Chỉ khuyến nghị đổi/bỏ kênh khi tỷ lệ lỗi >= 20% VÀ có ít nhất 2 đơn lỗi (hoặc COD quá hạn >= 2 đơn).",
+        "reason": "Chỉ khuyến nghị đổi/bỏ kênh khi lỗi của chính đối tác hoặc cách thu >= 20% VÀ có ít nhất 2 đơn (hoặc COD quá hạn >= 2 đơn). Lỗi ghi sổ của shop không tính.",
         "source": "Giả định của đội (R12)",
     },
     "channel_min_error_orders": {
@@ -77,16 +77,16 @@ PARAMS: dict[str, dict[str, Any]] = {
         "reason": "Giới hạn số bước điều tra của Agent; vượt quá sẽ trả trạng thái needs_human.",
         "source": "Giả định của đội (R2)",
     },
-    "chat_max_tool_calls": {
-        "value": 6,
-        "unit": "lần gọi",
-        "reason": "Giới hạn số bước công cụ khi chat hỏi đáp để đảm bảo độ trễ thấp.",
-        "source": "Giả định của đội (R8)",
-    },
     "agent_llm_timeout_sec": {
-        "value": 30,
+        "value": 20,
         "unit": "giây",
         "reason": "Timeout mỗi lần gọi LLM; quá hạn sẽ trả needs_human/fallback an toàn.",
+        "source": "Giả định của đội (R5)",
+    },
+    "agent_total_budget_sec": {
+        "value": 60,
+        "unit": "giây",
+        "reason": "Tổng thời gian cho một lượt điều tra, gồm mọi lần gọi lại (đo thực tế: 5 lượt gọi, lúc chậm khoảng 10 giây mỗi lượt); hết giờ thì chuyển sang chế độ dự phòng.",
         "source": "Giả định của đội (R5)",
     },
     "session_ttl_hours": {

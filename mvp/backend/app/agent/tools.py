@@ -247,8 +247,10 @@ def build_scoped_toolset(
             "channel_order_ref": o.get("channel_order_ref"),
             "fulfillment_status": o.get("fulfillment_status"),
             "order_time": o.get("order_time"),
-            "delivered_time": o.get("delivered_time"),
-            "cancelled_time": o.get("cancelled_time"),
+            "promise_deliver_by": o.get("promise_deliver_by") or None,
+            "delivered_time": o.get("delivered_at") or None,
+            "cancelled_time": o.get("cancelled_at") or None,
+            "oms_payment_status": o.get("oms_payment_status"),
             "gmv_vnd": o.get("gmv_vnd"),
             "discount_merchant_vnd": o.get("discount_merchant_vnd"),
             "discount_platform_vnd": o.get("discount_platform_vnd"),
@@ -262,9 +264,14 @@ def build_scoped_toolset(
             return {"error": "NOT_FOUND"}
         pays = engine.matched.get("payments_for_order", {}).get(order_id, [])
         mislinked = engine.matched.get("oms_mislinked_payments", {}).get(order_id, [])
+        ok = [p for p in pays if p.get("status") == "success"]
         return mask_order_payload({
             "order_id": order_id,
             "payments": list(pays),
+            # Ready-made totals, so the agent never has to add amounts up itself.
+            "success_count": len(ok),
+            "success_amount_total_vnd": sum(int(p.get("amount_vnd") or 0) for p in ok),
+            "success_net_total_vnd": sum(int(p.get("net_vnd") or 0) for p in ok),
             "mislinked_payments": list(mislinked),
         }, extra_pii_values=_raw_pii(order_id))
 
@@ -314,9 +321,15 @@ def build_scoped_toolset(
             elif row.get("bank_category") == "SETTLEMENT_PAYOUT" and row.get("end_to_end_id"):
                 for sid in st_ids:
                     st = engine.matched.get("settlements_by_id", {}).get(sid)
-                    if st and st.get("end_to_end_id") == row.get("end_to_end_id") and row not in bank_lines:
+                    if st and st.get("bank_reference") == row.get("end_to_end_id") and row not in bank_lines:
                         bank_lines.append(row)
-        return mask_order_payload({"order_id": order_id, "bank_lines": bank_lines}, extra_pii_values=_raw_pii(order_id))
+        # Account numbers, balances and counterparty names are not evidence, so they never leave here.
+        safe_fields = ("statement_line_id", "bank_category", "value_date", "amount_vnd", "description", "end_to_end_id")
+        return mask_order_payload({
+            "order_id": order_id,
+            "bank_lines": [{f: row.get(f) for f in safe_fields} for row in bank_lines],
+            "note": "Dòng SETTLEMENT_PAYOUT là payout gộp, có thể gồm nhiều đơn; tiền của riêng đơn này xem find_payout_lines.",
+        }, extra_pii_values=_raw_pii(order_id))
 
     def get_books(order_id: str) -> dict[str, Any]:
         if not _check_order(order_id):
@@ -335,6 +348,20 @@ def build_scoped_toolset(
             "tickets": list(engine.matched.get("tickets_by_order", {}).get(order_id, [])),
         }, extra_pii_values=_raw_pii(order_id))
 
+    def _differences(order_id: str, o: dict[str, Any], fc: dict[str, Any]) -> dict[str, Any]:
+        """Plain subtractions, so the model never does arithmetic. Holds no verdict."""
+        pays = engine.matched.get("payments_for_order", {}).get(order_id, [])
+        slines = engine.matched.get("settlement_lines_by_order", {}).get(order_id, [])
+        paid = sum(int(p.get("amount_vnd") or 0) for p in pays if p.get("status") != "failed")
+        out: dict[str, Any] = {"paid_minus_payable_vnd": paid - int(o.get("customer_payable_vnd") or 0)}
+        bd = fc.get("breakdown") or {}
+        if slines and fc.get("contractual_net_vnd") is not None:
+            settled = sum(int(s.get("amount_vnd") or 0) for s in slines)
+            fee = -sum(int(s.get("amount_vnd") or 0) for s in slines if s.get("line_type") == "payment_fee")
+            out["settled_minus_contract_vnd"] = settled - int(fc["contractual_net_vnd"])
+            out["fee_charged_minus_contract_vnd"] = fee - int(bd.get("processing_fee_vnd") or 0)
+        return out
+
     def compute_expected(order_id: str) -> dict[str, Any]:
         o = _check_order(order_id)
         if not o:
@@ -346,7 +373,7 @@ def build_scoped_toolset(
             engine.matched.get("cod_by_order", {}).get(order_id, []),
             engine.contract_idx,
         )
-        return mask_order_payload(fc, extra_pii_values=_raw_pii(order_id))
+        return mask_order_payload({**fc, "differences": _differences(order_id, o, fc)}, extra_pii_values=_raw_pii(order_id))
 
     def check_sla(order_id: str) -> dict[str, Any]:
         o = _check_order(order_id)
@@ -361,7 +388,7 @@ def build_scoped_toolset(
             engine.matched.get("cod_by_order", {}).get(order_id, []),
             engine.contract_idx,
         )
-        exp_str = fc.get("expected_payout_date")
+        exp_str = fc["expected_payout_date"] or fc["indicative_payout_date"]
         if not exp_str:
             return {
                 "order_id": order_id,
@@ -378,7 +405,9 @@ def build_scoped_toolset(
         return {
             "order_id": order_id,
             "cutoff_date": str(CUTOFF_DATE),
-            "expected_payout_date": exp_str,
+            "expected_payout_date": fc["expected_payout_date"],
+            # Set only when the provider holds the money or the payment is unconfirmed (no contract date applies).
+            "indicative_payout_date": fc["indicative_payout_date"],
             "grace_deadline_date": str(grace_d),
             "in_grace": not overdue and CUTOFF_DATE <= grace_d,
             "is_overdue": overdue,
@@ -409,7 +438,11 @@ def build_scoped_toolset(
                 (schedule_id, merchant_id, order_id, recheck_date, note, now_iso),
             )
             conn.commit()
-        return {"schedule_id": schedule_id, "order_id": order_id, "recheck_date": recheck_date, "status": "SCHEDULED"}
+        return {
+            "schedule_id": schedule_id, "order_id": order_id, "recheck_date": recheck_date,
+            # Only a date for the shop to look again. Nothing in this app runs on that day by itself.
+            "status": "DATE_NOTED", "runs_automatically": False,
+        }
 
     return {
         "get_order": get_order,

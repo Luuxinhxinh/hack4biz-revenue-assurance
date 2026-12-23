@@ -94,6 +94,11 @@ def test_r11_requires_token_and_blocks_cross_merchant_and_rm_scope(app_and_clien
     assert fr.status_code == 200
     assert fr.json()["pii_included"] is False
 
+    # The RM list names the shops that consented. Tax code, bank account and contacts stay out.
+    listed = client.get("/api/merchants", headers=h_rm).json()["merchants"]
+    assert [m["merchant_id"] for m in listed] == ["MCH-034"]
+    assert set(listed[0]) == {"merchant_id", "trade_name", "business_type", "size_band"}
+
 
 # ---------------------------------------------------------------------------
 # R13: IN_TRANSIT separated & per-channel speed/ageing
@@ -178,6 +183,7 @@ def test_r14_rules_endpoint_and_multi_order_cash_shortage(app_and_client, shared
     assert "l1_approval_threshold_vnd" in keys
     assert "channel_min_sample_orders" in keys
     assert "agent_max_tool_calls" in keys
+    assert "chat_max_tool_calls" not in keys  # the chat has no tools
 
     # ORD-00922 and ORD-00104 were previously assigned by max-order tie-break
     for oid in ("ORD-00922", "ORD-00104"):

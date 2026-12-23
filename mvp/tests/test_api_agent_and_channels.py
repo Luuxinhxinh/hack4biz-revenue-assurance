@@ -17,7 +17,7 @@ from app.engine.reconciler import ReconciliationEngine  # noqa: E402
 from app.main import create_app  # noqa: E402
 
 
-VALID_ACTIONS = {"KEEP", "CHANGE_PROVIDER", "ADD", "DROP", "MONITOR"}
+VALID_ACTIONS = {"KEEP", "CHANGE_PROVIDER", "ADD", "DROP"}
 VALID_VPBANK_PRODUCTS = {
     "MerchantQR",
     "POS / SmartPOS",
@@ -192,7 +192,7 @@ def test_slice6_mch015_household_handles_unassigned_order_and_surfaces_merchantq
 def test_prompt_registry_contains_all_five_deliverable8_prompts():
     from app.agent.prompts import MODEL_CONFIG, PROMPT_REGISTRY
 
-    assert MODEL_CONFIG["model"] == "gemini-3-flash-preview"
+    assert MODEL_CONFIG["model"] == "gemini-3.5-flash-lite"
     expected_keys = {
         "SYSTEM_GUARDRAIL_PROMPT",
         "EXPLAIN_ORDER_PROMPT",
@@ -312,7 +312,7 @@ def test_slice7_draft_claim_blocks_in_transit_with_409_and_enforces_proposal_onl
     dup_data = dup_resp.json()
     assert dup_data["execution_mode"] == "PROPOSAL_ONLY"
     assert dup_data["requires_dual_approval"] is True
-    assert dup_data["action_amount_vnd"] == 922807
+    assert dup_data["action_amount_vnd"] == 931000  # the second charge the customer gets back
     assert dup_data["language"] == "en"
     raw_373 = shared_engine.matched["orders_by_id"]["ORD-00373"]
     assert raw_373["customer_name"] not in fake_llm.calls[-1]["user_prompt"]
@@ -377,7 +377,7 @@ def test_slice8_copilot_chat_refuses_cross_tenant_merchant_and_order_queries(
     assert d1["refused"] is True
     assert d1["refusal_reason"] == "CROSS_TENANT_ACCESS"
     assert d1["language"] == "vi"
-    assert "922,807" not in d1["answer"]
+    assert "922.807" not in d1["answer"]
     assert len(fake_llm.calls) == 0
 
     # Asking about an order_id belonging to another merchant (ORD-00373 belongs to MCH-011)
@@ -390,7 +390,7 @@ def test_slice8_copilot_chat_refuses_cross_tenant_merchant_and_order_queries(
     assert d2["refused"] is True
     assert d2["refusal_reason"] == "CROSS_TENANT_ACCESS"
     assert d2["language"] == "en"
-    assert "922,807" not in d2["answer"]
+    assert "922.807" not in d2["answer"]
     assert len(fake_llm.calls) == 0
 
 
@@ -437,6 +437,7 @@ def test_slice9_missing_api_key_falls_back_cleanly_across_all_endpoints(
 ):
     monkeypatch.setenv("LLM_MODE", "live")
     monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEYS", "")
 
     app = create_app(state_db_path=tmp_path / "fallback.sqlite", llm_client=None, engine=shared_engine)
     fallback_client = _AutoSessionClient(app)
@@ -450,7 +451,7 @@ def test_slice9_missing_api_key_falls_back_cleanly_across_all_endpoints(
     ex_data = ex.json()
     assert ex_data["llm_mode_used"] == "fallback"
     assert ex_data["fallback_reason"] == "missing_gemini_api_key"
-    assert "418,460" in ex_data["explanation"]
+    assert "418.460" in ex_data["explanation"]
     assert "ORD-00047" in ex_data["explanation"]
 
     dr = fallback_client.post("/api/merchants/MCH-018/orders/ORD-00047/draft-claim", json={"language": "en"})
@@ -484,12 +485,12 @@ def test_slice9_llm_runtime_failure_degrades_gracefully_without_500(
     assert ex.status_code == 200
     assert ex.json()["llm_mode_used"] == "fallback"
     assert str(ex.json()["fallback_reason"]).startswith("llm_runtime_error:")
-    assert "IN_TRANSIT" in ex.json()["explanation"]
+    assert "đang chờ tiền về" in ex.json()["explanation"]
 
     dr = c.post("/api/merchants/MCH-011/orders/ORD-00373/draft-claim", json={"language": "vi"})
     assert dr.status_code == 200
     assert dr.json()["llm_mode_used"] == "fallback"
-    assert "922,807" in dr.json()["draft_text"]
+    assert "922.807" in dr.json()["draft_text"]
 
     ch = c.post("/api/merchants/MCH-018/chat", json={"message": "Tại sao đơn ORD-02186 chưa về tiền?"})
     assert ch.status_code == 200
@@ -622,8 +623,8 @@ def test_agent_chat_batch_pattern_grouping_uses_agent_insights(
     assert resp.status_code == 200
     body = resp.json()
     assert body["refused"] is False
-    assert "IN_TRANSIT" in body["answer"]
-    assert "L2 Maker-Checker" in body["answer"] or "L1" in body["answer"]
+    assert "đang chờ tiền về trong hạn" in body["answer"]
+    assert "2 người duyệt khác nhau" in body["answer"]
 
 
 def test_core_endpoints_support_month_and_quarter_period_filtering(
