@@ -3,7 +3,7 @@
 No password is required for the hackathon demo, but every protected API call must carry
 ``Authorization: Bearer <token>``. This enforces strict server-side tenant isolation:
 - ``owner`` / ``approver``: strictly locked to ``session.merchant_id`` (403 CROSS_MERCHANT_DENIED).
-- ``rm`` (VPBank relationship manager): read-only access ONLY to ``financing-readiness`` for
+- ``rm`` (the bank's relationship manager): read-only access ONLY to ``financing-readiness`` for
   merchants that have granted PDPL consent.
 """
 

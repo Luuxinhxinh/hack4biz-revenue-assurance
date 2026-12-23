@@ -14,7 +14,6 @@ MODEL_CONFIG: dict[str, Any] = {
     "temperature": 0.0,
     "top_p": 0.9,
     "max_output_tokens": 8192,
-    "timeout_sec": 30,
 }
 
 SYSTEM_GUARDRAIL_PROMPT = """You are RevAssure AI, a responsible Revenue Assurance Assistant for Vietnamese shops (household businesses and companies) that sell on several channels. You work inside the app of the shop's own bank. When referring to yourself in Vietnamese, call yourself "Trợ lý đối soát" (or "em" in friendly conversation).

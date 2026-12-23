@@ -118,20 +118,22 @@ def get_rules() -> dict[str, Any]:
     return {"count": len(rules), "rules": rules}
 
 
+def _public_profile(m: dict[str, Any]) -> dict[str, Any]:
+    """Enough to recognise a shop: no tax code, bank account, address or contact."""
+    return {
+        "merchant_id": m["merchant_id"],
+        "trade_name": m.get("trade_name") or m.get("legal_name") or m["merchant_id"],
+        "business_type": m.get("business_type"),
+        "size_band": m.get("size_band"),
+    }
+
+
 @router.get("/api/demo/merchants")
 def get_demo_merchant_catalog(
     engine: ReconciliationEngine = Depends(get_engine),
 ) -> dict[str, Any]:
     """Public minimal catalog for the demo login screen (no financial or order data)."""
-    merchants = [
-        {
-            "merchant_id": m["merchant_id"],
-            "trade_name": m.get("trade_name") or m.get("legal_name") or m["merchant_id"],
-            "business_type": m.get("business_type"),
-            "size_band": m.get("size_band"),
-        }
-        for m in engine.list_merchants()
-    ]
+    merchants = [_public_profile(m) for m in engine.list_merchants()]
     return {"count": len(merchants), "merchants": merchants}
 
 
@@ -162,7 +164,7 @@ def get_merchants(
     all_merchants = engine.list_merchants()
     if session.role == "rm":
         consented = [
-            m for m in all_merchants
+            _public_profile(m) for m in all_merchants
             if get_latest_consent(conn, m["merchant_id"], "financing_readiness") is not None
         ]
         return {"count": len(consented), "merchants": consented}

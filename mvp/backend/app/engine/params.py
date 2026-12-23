@@ -77,12 +77,6 @@ PARAMS: dict[str, dict[str, Any]] = {
         "reason": "Giới hạn số bước điều tra của Agent; vượt quá sẽ trả trạng thái needs_human.",
         "source": "Giả định của đội (R2)",
     },
-    "chat_max_tool_calls": {
-        "value": 6,
-        "unit": "lần gọi",
-        "reason": "Giới hạn số bước công cụ khi chat hỏi đáp để đảm bảo độ trễ thấp.",
-        "source": "Giả định của đội (R8)",
-    },
     "agent_llm_timeout_sec": {
         "value": 20,
         "unit": "giây",
