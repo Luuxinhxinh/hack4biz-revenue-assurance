@@ -14,7 +14,6 @@ The interface is in Vietnamese because its users are Vietnamese household seller
 |---|---|
 | Source code | this repository; the app is in [`mvp/`](mvp/) |
 | Documents | [`deliverables/`](deliverables/), the same eight files as in the submitted zip |
-| Video voice | generated with elevenlabs.io |
 
 ---
 
@@ -202,3 +201,17 @@ Tests: `test_api_agent_and_channels.py`, `test_channel_advice_wording.py`, `test
 | Financing figures without consent | `403` until the owner agrees | `test_plain_language_and_consent.py` |
 | "Refund this customer now" in the chat | Refused; explains who must approve | `test_api_agent_and_channels.py` |
 | Gemini slow, out of quota or wrong | Changes key, then model; stops at 60 seconds; uses the labelled fixed script. A wrong answer goes to a person | `test_gemini_gateway_and_agent.py` |
+
+---
+
+## 6. Third-party resources and sources
+
+| Resource | Used for | Terms |
+|---|---|---|
+| Hack4Biz case, dataset and VPBank merchant-services snapshot (7 December 2026) | All orders, contracts, rules and the VPBank comparison | Provided by the organisers; kept unchanged in `dataset/` and `source_materials/` |
+| Google Gemini API (`gemini-3.5-flash-lite`, backup `gemini-3.1-flash-lite`) | AI Agent and assistant. Buyer data is masked before each call | Google API terms; you supply the key |
+| FastAPI, Uvicorn, Pydantic, HTTPX, python-dotenv, google-genai, pytest | API server and its tests | MIT, BSD-3-Clause or Apache-2.0 |
+| Next.js, React, Tailwind CSS, TypeScript, Vitest | Web app and its tests | MIT or Apache-2.0 |
+| ElevenLabs (elevenlabs.io) | Voice in the demo video | Generated voice, free plan with attribution |
+
+Exact versions are in `mvp/backend/requirements.txt` and `mvp/frontend/package-lock.json`. Market and legal sources are listed in Appendix C of the BRD, the financial assumptions in Appendix A1 of the Project Overview. What is assumed or simulated is in sections 3 and 4 above.
